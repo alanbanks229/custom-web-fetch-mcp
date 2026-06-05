@@ -1,6 +1,6 @@
 # Sample Requests
 
-This file contains copy-paste requests you can run directly against `web-fetch-mcp` to inspect the raw markdown output.
+This file contains copy-paste requests you can run directly against `web-fetch-mcp` to inspect both the markdown output and the structured metadata.
 
 These examples assume:
 
@@ -10,9 +10,10 @@ These examples assume:
 
 Important:
 
-- the current tool only accepts `url`
-- there is currently no `detail`, `summary`, or `verbosity` flag
-- the server returns cleaned markdown, not summaries
+- `web_fetch` returns cleaned markdown in `result.content[0].text`
+- machine-readable metadata lives in `result.structuredContent`
+- large pages are chunked automatically when the converted markdown exceeds the default chunk size
+- the server returns fetched content, not summaries
 
 ## Quick Variables
 
@@ -77,7 +78,7 @@ curl -sS -X POST "$MCP_URL" \
   }"
 ```
 
-## 4. Print Only the Generated Markdown
+## 4. Print Only The Generated Markdown
 
 ```bash
 curl -sS -X POST "$MCP_URL" \
@@ -96,7 +97,7 @@ curl -sS -X POST "$MCP_URL" \
   }" | jq -r '.result.content[0].text'
 ```
 
-## 5. Save Markdown to a File
+## 5. Inspect Structured Metadata
 
 ```bash
 curl -sS -X POST "$MCP_URL" \
@@ -112,16 +113,12 @@ curl -sS -X POST "$MCP_URL" \
       }
     },
     \"id\": 4
-  }" | jq -r '.result.content[0].text' > fetched-page.md
+  }" | jq '.result.structuredContent.metadata'
 ```
 
-Inspect the first section:
+## 6. Request A Smaller Chunk Size
 
-```bash
-sed -n '1,120p' fetched-page.md
-```
-
-## 6. Show Only the Headings
+This is useful for pages that would otherwise be split into large chunks by default:
 
 ```bash
 curl -sS -X POST "$MCP_URL" \
@@ -133,31 +130,35 @@ curl -sS -X POST "$MCP_URL" \
     \"params\": {
       \"name\": \"web_fetch\",
       \"arguments\": {
-        \"url\": \"$TARGET_URL\"
+        \"url\": \"$TARGET_URL\",
+        \"chunkSize\": 4000
       }
     },
     \"id\": 5
-  }" | jq -r '.result.content[0].text' | rg '^#'
+  }" | jq '.result.structuredContent.pagination'
 ```
 
-## 7. Compare Two Pages
+## 7. Request A Later Chunk
 
 ```bash
 curl -sS -X POST "$MCP_URL" \
   -H "Accept: application/json, text/event-stream" \
   -H "Content-Type: application/json" \
-  -d '{
-    "jsonrpc": "2.0",
-    "method": "tools/call",
-    "params": {
-      "name": "web_fetch",
-      "arguments": {
-        "url": "https://example.com"
+  -d "{
+    \"jsonrpc\": \"2.0\",
+    \"method\": \"tools/call\",
+    \"params\": {
+      \"name\": \"web_fetch\",
+      \"arguments\": {
+        \"url\": \"$TARGET_URL\",
+        \"chunk\": 1
       }
     },
-    "id": 6
-  }' | jq -r '.result.content[0].text' > page-a.md
+    \"id\": 6
+  }" | jq -r '.result.content[0].text'
 ```
+
+## 8. Extract A Specific HTML Section
 
 ```bash
 curl -sS -X POST "$MCP_URL" \
@@ -169,18 +170,35 @@ curl -sS -X POST "$MCP_URL" \
     "params": {
       "name": "web_fetch",
       "arguments": {
-        "url": "https://developers.openai.com/resources/"
+        "url": "https://developers.openai.com/resources/",
+        "selector": "main"
       }
     },
     "id": 7
-  }' | jq -r '.result.content[0].text' > page-b.md
+  }' | jq -r '.result.content[0].text'
 ```
+
+## 9. Strip Link URLs From Markdown
 
 ```bash
-diff -u page-a.md page-b.md
+curl -sS -X POST "$MCP_URL" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Content-Type: application/json" \
+  -d "{
+    \"jsonrpc\": \"2.0\",
+    \"method\": \"tools/call\",
+    \"params\": {
+      \"name\": \"web_fetch\",
+      \"arguments\": {
+        \"url\": \"$TARGET_URL\",
+        \"includeLinks\": false
+      }
+    },
+    \"id\": 8
+  }" | jq -r '.result.content[0].text'
 ```
 
-## 8. Inspect Error Handling
+## 10. Inspect Typed Errors
 
 Unsupported scheme:
 
@@ -197,8 +215,8 @@ curl -sS -X POST "$MCP_URL" \
         "url": "ftp://example.com/file.txt"
       }
     },
-    "id": 8
-  }'
+    "id": 9
+  }' | jq '.result'
 ```
 
 Blocked localhost:
@@ -216,66 +234,51 @@ curl -sS -X POST "$MCP_URL" \
         "url": "http://127.0.0.1:3000"
       }
     },
-    "id": 9
-  }'
+    "id": 10
+  }' | jq '.result.structuredContent.error'
 ```
 
-## 9. Compare Raw Markdown to Your Own Summary
+## 11. Current Tool Shape
 
-The MCP server does not summarize. A practical comparison flow today is:
-
-1. fetch the markdown with `web_fetch`
-2. save it to a file
-3. ask another tool or client for a short, medium, or detailed summary
-
-Example:
-
-```bash
-curl -sS -X POST "$MCP_URL" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "Content-Type: application/json" \
-  -d "{
-    \"jsonrpc\": \"2.0\",
-    \"method\": \"tools/call\",
-    \"params\": {
-      \"name\": \"web_fetch\",
-      \"arguments\": {
-        \"url\": \"$TARGET_URL\"
-      }
-    },
-    \"id\": 10
-  }" | jq -r '.result.content[0].text' > source.md
-```
-
-Then compare prompts such as:
-
-- `Summarize source.md in 3 bullets`
-- `Give me a medium-detail summary of source.md`
-- `Walk through source.md section by section`
-
-## 10. Current Limitation
-
-The current tool schema is effectively:
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "url": {
-      "type": "string"
-    }
-  },
-  "required": ["url"]
-}
-```
-
-Inputs like this are not supported yet:
+The effective tool input is:
 
 ```json
 {
   "url": "https://example.com",
-  "detail": "high"
+  "chunk": 0,
+  "chunkSize": 15000,
+  "selector": "#main-content",
+  "extractMain": true,
+  "includeLinks": true,
+  "includeImages": false,
+  "timeoutMs": 5000
 }
 ```
 
-For possible future additions, see [roadmap.md](roadmap.md).
+The success payload shape is:
+
+```json
+{
+  "ok": true,
+  "content": "...markdown chunk...",
+  "metadata": {
+    "url": "https://example.com",
+    "finalUrl": "https://example.com/final",
+    "statusCode": 200,
+    "contentType": "text/html; charset=utf-8",
+    "contentKind": "html",
+    "title": "Example",
+    "fetchedAt": "2026-03-17T00:00:00.000Z",
+    "contentBytes": 12345,
+    "markdownChars": 6789,
+    "estimatedTokens": 1698
+  },
+  "pagination": {
+    "chunk": 0,
+    "chunkSize": 15000,
+    "totalChunks": 3,
+    "hasNext": true,
+    "hasPrevious": false
+  }
+}
+```

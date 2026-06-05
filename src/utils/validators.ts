@@ -12,28 +12,49 @@ export interface UrlSafetyOptions {
   readonly allowPrivateHosts?: boolean;
 }
 
+export class UrlValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UrlValidationError';
+  }
+}
+
+export class UnsafeUrlError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnsafeUrlError';
+  }
+}
+
+export class HostResolutionError extends Error {
+  constructor(message: string, options: { cause?: unknown } = {}) {
+    super(message, options.cause ? { cause: options.cause } : undefined);
+    this.name = 'HostResolutionError';
+  }
+}
+
 export function validateUrlInput(urlValue: string): URL {
   if (typeof urlValue !== 'string' || urlValue.trim().length === 0) {
-    throw new Error('A non-empty URL is required');
+    throw new UrlValidationError('A non-empty URL is required');
   }
 
   if (urlValue.length > MAX_URL_LENGTH) {
-    throw new Error(`URL exceeds the maximum supported length of ${MAX_URL_LENGTH} characters`);
+    throw new UrlValidationError(`URL exceeds the maximum supported length of ${MAX_URL_LENGTH} characters`);
   }
 
   let parsedUrl: URL;
   try {
     parsedUrl = new URL(urlValue);
   } catch {
-    throw new Error('URL is not valid');
+    throw new UrlValidationError('URL is not valid');
   }
 
   if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-    throw new Error('Only HTTP and HTTPS URLs are supported');
+    throw new UrlValidationError('Only HTTP and HTTPS URLs are supported');
   }
 
   if (parsedUrl.username || parsedUrl.password) {
-    throw new Error('URLs with embedded credentials are not allowed');
+    throw new UrlValidationError('URLs with embedded credentials are not allowed');
   }
 
   return parsedUrl;
@@ -46,11 +67,11 @@ export async function assertUrlIsSafe(parsedUrl: URL, options: UrlSafetyOptions 
 
   const hostname = stripIpv6Brackets(parsedUrl.hostname).toLowerCase();
   if (hostname.length === 0) {
-    throw new Error('URL hostname is required');
+    throw new UnsafeUrlError('URL hostname is required');
   }
 
   if (BLOCKED_HOSTNAMES.has(hostname) || hostname.endsWith('.localhost')) {
-    throw new Error('Access to localhost is not allowed');
+    throw new UnsafeUrlError('Access to localhost is not allowed');
   }
 
   const ipVersion = net.isIP(hostname);
@@ -59,9 +80,15 @@ export async function assertUrlIsSafe(parsedUrl: URL, options: UrlSafetyOptions 
     return;
   }
 
-  const records = await dns.lookup(hostname, { all: true, verbatim: true });
+  let records;
+  try {
+    records = await dns.lookup(hostname, { all: true, verbatim: true });
+  } catch (error) {
+    throw new HostResolutionError(`Could not resolve hostname: ${hostname}`, { cause: error });
+  }
+
   if (records.length === 0) {
-    throw new Error(`Could not resolve hostname: ${hostname}`);
+    throw new HostResolutionError(`Could not resolve hostname: ${hostname}`);
   }
 
   for (const record of records) {
@@ -74,11 +101,11 @@ export function assertPublicIp(ipAddress: string): void {
   const version = net.isIP(normalizedIp);
 
   if (version === 4 && isPrivateIpv4(normalizedIp)) {
-    throw new Error('Access to private or reserved IPv4 ranges is not allowed');
+    throw new UnsafeUrlError('Access to private or reserved IPv4 ranges is not allowed');
   }
 
   if (version === 6 && isPrivateIpv6(normalizedIp)) {
-    throw new Error('Access to private or reserved IPv6 ranges is not allowed');
+    throw new UnsafeUrlError('Access to private or reserved IPv6 ranges is not allowed');
   }
 }
 

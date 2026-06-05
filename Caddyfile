@@ -1,0 +1,12 @@
+:3002 {
+  log {
+    output stdout
+    format console
+  }
+
+  reverse_proxy https://mcp.context7.com {
+    header_up Host mcp.context7.com
+    header_up CONTEXT7_API_KEY {$CONTEXT7_API_KEY}
+    flush_interval -1
+  }
+}

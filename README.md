@@ -1,6 +1,6 @@
 # web-fetch-mcp
 
-`web-fetch-mcp` is a standalone HTTP Model Context Protocol server that fetches web pages and returns cleaned markdown to MCP-compatible clients.
+`web-fetch-mcp` is a standalone HTTP Model Context Protocol server that fetches web pages and returns cleaned markdown plus structured metadata to MCP-compatible clients.
 
 ## What It Does
 
@@ -8,6 +8,8 @@
 - Fetches `http://` and `https://` URLs over Streamable HTTP
 - Converts HTML/XHTML to cleaned markdown
 - Passes through plain text and wraps JSON/XML in fenced code blocks
+- Auto-chunks oversized markdown responses and reports pagination metadata
+- Supports selector-based extraction plus link/image output controls
 - Adds SSRF protection, redirect validation, timeout limits, size limits, optional API-key auth, and per-instance rate limiting
 
 ## Requirements
@@ -55,12 +57,48 @@ curl -X POST http://localhost:3000/mcp \
   }'
 ```
 
+Print only the markdown chunk:
+
+```bash
+curl -sS -X POST http://localhost:3000/mcp \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "jsonrpc": "2.0",
+    "method": "tools/call",
+    "params": {
+      "name": "web_fetch",
+      "arguments": {
+        "url": "https://example.com"
+      }
+    },
+    "id": 2
+  }' | jq -r '.result.content[0].text'
+```
+
 ## Tool Contract
 
 `web_fetch`
 
-- Input: `{ "url": "https://..." }`
-- Output: one MCP text content item containing cleaned markdown
+- Input:
+
+```json
+{
+  "url": "https://...",
+  "chunk": 0,
+  "chunkSize": 15000,
+  "selector": "#main-content",
+  "extractMain": true,
+  "includeLinks": true,
+  "includeImages": false,
+  "timeoutMs": 5000
+}
+```
+
+- Output:
+  - `content[0].text`: cleaned markdown for the requested chunk
+  - `structuredContent.metadata`: final URL, content type, HTTP status, byte count, markdown size, and estimated tokens
+  - `structuredContent.pagination`: present when the converted markdown spans multiple chunks
 - Current behavior: returns raw fetched content only; it does not summarize
 
 ## Configuration

@@ -1,4 +1,11 @@
-import { assertUrlIsSafe, validateUrlInput } from '../utils/validators.js';
+import { WebFetchError, isWebFetchError } from './errors.js';
+import {
+  HostResolutionError,
+  UnsafeUrlError,
+  UrlValidationError,
+  assertUrlIsSafe,
+  validateUrlInput
+} from '../utils/validators.js';
 
 export type ContentKind = 'html' | 'markdown' | 'plain' | 'json' | 'xml';
 
@@ -17,12 +24,14 @@ export interface FetchResult {
   readonly finalUrl: string;
   readonly status: number;
   readonly kind: ContentKind;
+  readonly fetchedAt: string;
+  readonly contentBytes: number;
 }
 
 export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Promise<FetchResult> {
   const fetchFn = options.fetchFn ?? fetch;
-  let currentUrl = validateUrlInput(urlValue);
-  await assertUrlIsSafe(currentUrl, { allowPrivateHosts: options.allowPrivateHosts });
+  let currentUrl = parseRequestedUrl(urlValue);
+  await assertSafeUrl(currentUrl, options.allowPrivateHosts);
 
   const deadline = Date.now() + options.timeoutMs;
   let redirectCount = 0;
@@ -49,22 +58,36 @@ export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Prom
 
       if (isRedirect(response.status)) {
         if (redirectCount >= options.maxRedirects) {
-          throw new Error(`Redirect limit exceeded (${options.maxRedirects})`);
+          throw new WebFetchError('NETWORK', `Redirect limit exceeded (${options.maxRedirects})`, {
+            statusCode: response.status
+          });
         }
 
         const location = response.headers.get('location');
         if (!location) {
-          throw new Error(`Received redirect response without a Location header (${response.status})`);
+          throw new WebFetchError(
+            'HTTP_ERROR',
+            `Received redirect response without a Location header (${response.status})`,
+            {
+              statusCode: response.status
+            }
+          );
         }
 
-        currentUrl = validateUrlInput(new URL(location, currentUrl).toString());
-        await assertUrlIsSafe(currentUrl, { allowPrivateHosts: options.allowPrivateHosts });
+        currentUrl = toRedirectUrl(location, currentUrl);
+        await assertSafeUrl(currentUrl, options.allowPrivateHosts);
         redirectCount += 1;
         continue;
       }
 
       if (!response.ok) {
-        throw new Error(`Upstream responded with HTTP ${response.status} ${response.statusText}`.trim());
+        throw new WebFetchError(
+          'HTTP_ERROR',
+          `Upstream responded with HTTP ${response.status} ${response.statusText}`.trim(),
+          {
+            statusCode: response.status
+          }
+        );
       }
 
       const contentType = response.headers.get('content-type') ?? '';
@@ -72,14 +95,14 @@ export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Prom
       if (contentLengthHeader) {
         const contentLength = Number.parseInt(contentLengthHeader, 10);
         if (Number.isFinite(contentLength) && contentLength > options.maxBytes) {
-          throw new Error(`Response exceeds the maximum size of ${options.maxBytes} bytes`);
+          throw new WebFetchError('SIZE_LIMIT', `Response exceeds the maximum size of ${options.maxBytes} bytes`);
         }
       }
 
-      const body = await readTextBody(response, options.maxBytes, contentType);
+      const { body, contentBytes } = await readTextBody(response, options.maxBytes, contentType);
       const kind = classifyContent(body, contentType);
       if (!kind) {
-        throw new Error(`Unsupported content type: ${contentType || 'unknown'}`);
+        throw new WebFetchError('UNSUPPORTED_CONTENT', `Unsupported content type: ${contentType || 'unknown'}`);
       }
 
       return {
@@ -87,17 +110,81 @@ export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Prom
         contentType,
         finalUrl: currentUrl.toString(),
         status: response.status,
-        kind
+        kind,
+        fetchedAt: new Date().toISOString(),
+        contentBytes
       };
     } catch (error) {
       if (isAbortError(error)) {
-        throw new Error('Request timed out while fetching URL');
+        throw new WebFetchError('TIMEOUT', 'Request timed out while fetching URL');
       }
 
-      throw error;
+      if (isWebFetchError(error)) {
+        throw error;
+      }
+
+      if (error instanceof UrlValidationError) {
+        throw new WebFetchError('INVALID_URL', error.message, { cause: error });
+      }
+
+      if (error instanceof UnsafeUrlError) {
+        throw new WebFetchError('UNSAFE_URL', error.message, { cause: error });
+      }
+
+      if (error instanceof HostResolutionError) {
+        throw new WebFetchError('NETWORK', error.message, {
+          cause: error,
+          details: error.cause instanceof Error ? error.cause.message : undefined
+        });
+      }
+
+      throw new WebFetchError('NETWORK', getErrorMessage(error), { cause: error });
     } finally {
       clearTimeout(timeoutId);
     }
+  }
+}
+
+function parseRequestedUrl(urlValue: string): URL {
+  try {
+    return validateUrlInput(urlValue);
+  } catch (error) {
+    if (error instanceof UrlValidationError) {
+      throw new WebFetchError('INVALID_URL', error.message, { cause: error });
+    }
+
+    throw error;
+  }
+}
+
+async function assertSafeUrl(url: URL, allowPrivateHosts: boolean | undefined): Promise<void> {
+  try {
+    await assertUrlIsSafe(url, { allowPrivateHosts });
+  } catch (error) {
+    if (error instanceof UnsafeUrlError) {
+      throw new WebFetchError('UNSAFE_URL', error.message, { cause: error });
+    }
+
+    if (error instanceof HostResolutionError) {
+      throw new WebFetchError('NETWORK', error.message, {
+        cause: error,
+        details: error.cause instanceof Error ? error.cause.message : undefined
+      });
+    }
+
+    throw error;
+  }
+}
+
+function toRedirectUrl(location: string, currentUrl: URL): URL {
+  try {
+    return validateUrlInput(new URL(location, currentUrl).toString());
+  } catch (error) {
+    if (error instanceof UrlValidationError) {
+      throw new WebFetchError('INVALID_URL', error.message, { cause: error });
+    }
+
+    throw error;
   }
 }
 
@@ -109,9 +196,16 @@ function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError';
 }
 
-async function readTextBody(response: Response, maxBytes: number, contentType: string): Promise<string> {
+async function readTextBody(
+  response: Response,
+  maxBytes: number,
+  contentType: string
+): Promise<{ body: string; contentBytes: number }> {
   if (!response.body) {
-    return '';
+    return {
+      body: '',
+      contentBytes: 0
+    };
   }
 
   const reader = response.body.getReader();
@@ -130,7 +224,7 @@ async function readTextBody(response: Response, maxBytes: number, contentType: s
 
     totalBytes += value.byteLength;
     if (totalBytes > maxBytes) {
-      throw new Error(`Response exceeds the maximum size of ${maxBytes} bytes`);
+      throw new WebFetchError('SIZE_LIMIT', `Response exceeds the maximum size of ${maxBytes} bytes`);
     }
 
     chunks.push(value);
@@ -144,7 +238,10 @@ async function readTextBody(response: Response, maxBytes: number, contentType: s
   }
 
   const decoder = new TextDecoder(resolveCharset(contentType), { fatal: false });
-  return decoder.decode(merged);
+  return {
+    body: decoder.decode(merged),
+    contentBytes: totalBytes
+  };
 }
 
 function resolveCharset(contentType: string): string {
@@ -194,4 +291,12 @@ function classifyContent(body: string, contentType: string): ContentKind | null 
   }
 
   return null;
+}
+
+function getErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+
+  return String(error);
 }

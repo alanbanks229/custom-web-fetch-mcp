@@ -34,6 +34,8 @@ LOG_LEVEL=info
 REQUEST_TIMEOUT_MS=30000
 MAX_FETCH_BYTES=10485760
 MAX_REDIRECTS=5
+DEFAULT_OUTPUT_CHARS=15000
+MAX_OUTPUT_CHARS=50000
 USER_AGENT=web-fetch-mcp/1.0
 RATE_LIMIT_WINDOW_MS=60000
 RATE_LIMIT_MAX=60
@@ -84,7 +86,7 @@ hostname -I
 Once you know the server address, the MCP endpoint becomes:
 
 ```text
-http://<server-ip>:3000/mcp
+http://<server-ip>:3001/mcp
 ```
 
 ## 4. Verify Connectivity
@@ -92,13 +94,13 @@ http://<server-ip>:3000/mcp
 From the client machine:
 
 ```bash
-curl http://<server-ip>:3000/health
+curl http://<server-ip>:3001/health
 ```
 
 Then test the MCP endpoint:
 
 ```bash
-curl -X POST http://<server-ip>:3000/mcp \
+curl -X POST http://<server-ip>:3001/mcp \
   -H "Accept: application/json, text/event-stream" \
   -H "Content-Type: application/json" \
   -H "X-API-Key: <api-key>" \
@@ -119,7 +121,7 @@ If API-key auth is disabled, omit the `X-API-Key` header.
 Add the remote server:
 
 ```bash
-claude mcp add --transport http web-fetch http://<server-ip>:3000/mcp
+claude mcp add --transport http web-fetch http://<server-ip>:3001/mcp
 ```
 
 With API key:
@@ -127,7 +129,7 @@ With API key:
 ```bash
 claude mcp add --transport http \
   --header "X-API-Key: <api-key>" \
-  web-fetch http://<server-ip>:3000/mcp
+  web-fetch http://<server-ip>:3001/mcp
 ```
 
 Useful commands:
@@ -143,7 +145,7 @@ Add this to `~/.codex/config.toml` or `.codex/config.toml`:
 
 ```toml
 [mcp_servers.web_fetch]
-url = "http://<server-ip>:3000/mcp"
+url = "http://<server-ip>:3001/mcp"
 startup_timeout_sec = 10
 tool_timeout_sec = 60
 enabled = true
@@ -153,7 +155,7 @@ With API key:
 
 ```toml
 [mcp_servers.web_fetch]
-url = "http://<server-ip>:3000/mcp"
+url = "http://<server-ip>:3001/mcp"
 env_http_headers = { "X-API-Key" = "WEB_FETCH_MCP_API_KEY" }
 startup_timeout_sec = 10
 tool_timeout_sec = 60
@@ -176,7 +178,7 @@ If the client runs inside a VM:
 
 Practical rule:
 
-- if the VM cannot `curl http://<server-ip>:3000/health`, it will not be able to use the MCP server
+- if the VM cannot `curl http://<server-ip>:3001/health`, it will not be able to use the MCP server
 
 ## Troubleshooting
 
@@ -185,7 +187,7 @@ Practical rule:
 Check:
 
 - `HOST` is `0.0.0.0`, not `127.0.0.1`
-- local firewall rules allow inbound TCP `3000`
+- local firewall rules allow inbound TCP `3001`
 - both machines are on the same network or have a valid route between them
 - guest Wi-Fi or AP isolation is not blocking device-to-device traffic
 

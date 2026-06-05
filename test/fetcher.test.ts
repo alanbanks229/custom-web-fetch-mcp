@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { convertToMarkdown } from '../src/services/converter.js';
+import { WebFetchError } from '../src/services/errors.js';
 import { fetchUrl } from '../src/services/fetcher.js';
 import { startHttpServer, stopHttpServer } from './helpers.js';
 
@@ -74,7 +75,7 @@ test('fetchUrl rejects unsupported content types', async () => {
           userAgent: 'test-agent',
           allowPrivateHosts: true
         }),
-      /Unsupported content type/
+      (error) => error instanceof WebFetchError && error.type === 'UNSUPPORTED_CONTENT'
     );
   } finally {
     await stopHttpServer(server);
@@ -96,9 +97,62 @@ test('fetchUrl enforces the maximum response size', async () => {
           userAgent: 'test-agent',
           allowPrivateHosts: true
         }),
-      /maximum size/
+      (error) => error instanceof WebFetchError && error.type === 'SIZE_LIMIT'
     );
   } finally {
     await stopHttpServer(server);
   }
+});
+
+test('convertToMarkdown supports selector extraction, image retention, and link stripping', () => {
+  const converted = convertToMarkdown(
+    {
+      body: `<!doctype html>
+        <html>
+          <head><title>Converter Test</title></head>
+          <body>
+            <nav><a href="/skip">Skip</a></nav>
+            <main>
+              <section id="target">
+                <h2>Focus</h2>
+                <p>Read the <a href="/docs">docs</a>.</p>
+                <img src="/images/diagram.png" alt="Diagram" />
+              </section>
+            </main>
+          </body>
+        </html>`,
+      contentType: 'text/html; charset=utf-8',
+      finalUrl: 'https://example.com/page',
+      status: 200,
+      kind: 'html',
+      fetchedAt: '2026-03-17T00:00:00.000Z',
+      contentBytes: 256
+    },
+    {
+      selector: '#target',
+      includeLinks: false,
+      includeImages: true
+    }
+  );
+
+  assert.match(converted.markdown, /## Focus/);
+  assert.match(converted.markdown, /Read the docs\./);
+  assert.match(converted.markdown, /!\[Diagram\]\(https:\/\/example\.com\/images\/diagram\.png\)/);
+  assert.doesNotMatch(converted.markdown, /\[docs\]/);
+  assert.doesNotMatch(converted.markdown, /Skip/);
+});
+
+test('convertToMarkdown pretty-prints JSON when parseable', () => {
+  const converted = convertToMarkdown({
+    body: '{"ok":true,"items":[1,2]}',
+    contentType: 'application/json',
+    finalUrl: 'https://example.com/data.json',
+    status: 200,
+    kind: 'json',
+    fetchedAt: '2026-03-17T00:00:00.000Z',
+    contentBytes: 24
+  });
+
+  assert.match(converted.markdown, /"ok": true/);
+  assert.match(converted.markdown, /\n  "items": \[/);
 });
