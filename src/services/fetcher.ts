@@ -145,7 +145,7 @@ export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Prom
   }
 }
 
-function parseRequestedUrl(urlValue: string): URL {
+export function parseRequestedUrl(urlValue: string): URL {
   try {
     return validateUrlInput(urlValue);
   } catch (error) {
@@ -157,7 +157,7 @@ function parseRequestedUrl(urlValue: string): URL {
   }
 }
 
-async function assertSafeUrl(url: URL, allowPrivateHosts: boolean | undefined): Promise<void> {
+export async function assertSafeUrl(url: URL, allowPrivateHosts: boolean | undefined): Promise<void> {
   try {
     await assertUrlIsSafe(url, { allowPrivateHosts });
   } catch (error) {
@@ -176,7 +176,7 @@ async function assertSafeUrl(url: URL, allowPrivateHosts: boolean | undefined): 
   }
 }
 
-function toRedirectUrl(location: string, currentUrl: URL): URL {
+export function toRedirectUrl(location: string, currentUrl: URL): URL {
   try {
     return validateUrlInput(new URL(location, currentUrl).toString());
   } catch (error) {
@@ -188,11 +188,11 @@ function toRedirectUrl(location: string, currentUrl: URL): URL {
   }
 }
 
-function isRedirect(status: number): boolean {
+export function isRedirect(status: number): boolean {
   return status >= 300 && status < 400;
 }
 
-function isAbortError(error: unknown): boolean {
+export function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError';
 }
 

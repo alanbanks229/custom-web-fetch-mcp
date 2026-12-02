@@ -1,3 +1,6 @@
+import os from 'node:os';
+import path from 'node:path';
+
 import type { LogLevel } from './utils/logger.js';
 
 export interface AppConfig {
@@ -6,6 +9,9 @@ export interface AppConfig {
   readonly logLevel: LogLevel;
   readonly requestTimeoutMs: number;
   readonly maxFetchBytes: number;
+  readonly maxDownloadBytes: number;
+  readonly resourceStoreDir: string;
+  readonly resourceTtlMs: number;
   readonly maxRedirects: number;
   readonly defaultOutputChars: number;
   readonly maxOutputChars: number;
@@ -13,6 +19,8 @@ export interface AppConfig {
   readonly rateLimitWindowMs: number;
   readonly rateLimitMax: number;
   readonly apiKey: string | undefined;
+  readonly hfToken: string | undefined;
+  readonly publicBaseUrl: string | undefined;
   readonly corsOrigins: readonly string[];
   readonly allowedHosts: readonly string[];
   readonly serverName: string;
@@ -29,6 +37,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     logLevel: parseLogLevel(env.LOG_LEVEL),
     requestTimeoutMs: parseNumber(env.REQUEST_TIMEOUT_MS, 30_000, 'REQUEST_TIMEOUT_MS'),
     maxFetchBytes: parseNumber(env.MAX_FETCH_BYTES, 10 * 1024 * 1024, 'MAX_FETCH_BYTES'),
+    maxDownloadBytes: parseNumber(env.MAX_DOWNLOAD_BYTES, 50 * 1024 ** 3, 'MAX_DOWNLOAD_BYTES'),
+    resourceStoreDir: path.resolve(
+      env.RESOURCE_STORE_DIR?.trim() || path.join(os.tmpdir(), 'web-fetch-mcp', 'resources')
+    ),
+    resourceTtlMs: parseNumber(env.RESOURCE_TTL_MS, 24 * 60 * 60 * 1000, 'RESOURCE_TTL_MS'),
     maxRedirects: parseNumber(env.MAX_REDIRECTS, 5, 'MAX_REDIRECTS'),
     defaultOutputChars: parseNumber(env.DEFAULT_OUTPUT_CHARS, 15_000, 'DEFAULT_OUTPUT_CHARS'),
     maxOutputChars: parseNumber(env.MAX_OUTPUT_CHARS, 50_000, 'MAX_OUTPUT_CHARS'),
@@ -36,6 +49,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     rateLimitWindowMs: parseNumber(env.RATE_LIMIT_WINDOW_MS, 60_000, 'RATE_LIMIT_WINDOW_MS'),
     rateLimitMax: parseNumber(env.RATE_LIMIT_MAX, 60, 'RATE_LIMIT_MAX'),
     apiKey: emptyToUndefined(env.API_KEY),
+    hfToken: emptyToUndefined(env.HF_TOKEN),
+    publicBaseUrl: parsePublicBaseUrl(env.PUBLIC_BASE_URL),
     corsOrigins: splitList(env.CORS_ORIGIN),
     allowedHosts: splitList(env.ALLOWED_HOSTS),
     serverName: DEFAULT_SERVER_NAME,
@@ -52,6 +67,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 
   if (config.defaultOutputChars > config.maxOutputChars) {
     throw new Error('Environment variable DEFAULT_OUTPUT_CHARS must be less than or equal to MAX_OUTPUT_CHARS');
+  }
+
+  if (config.maxDownloadBytes === 0) {
+    throw new Error('Environment variable MAX_DOWNLOAD_BYTES must be greater than 0');
+  }
+
+  if (config.resourceTtlMs === 0) {
+    throw new Error('Environment variable RESOURCE_TTL_MS must be greater than 0');
   }
 
   return config;
@@ -94,6 +117,26 @@ function splitList(value: string | undefined): readonly string[] {
     .split(',')
     .map((entry) => entry.trim())
     .filter(Boolean);
+}
+
+function parsePublicBaseUrl(value: string | undefined): string | undefined {
+  const trimmed = emptyToUndefined(value);
+  if (!trimmed) {
+    return undefined;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Environment variable PUBLIC_BASE_URL must be an absolute http:// or https:// URL');
+  }
+
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    throw new Error('Environment variable PUBLIC_BASE_URL must be an absolute http:// or https:// URL');
+  }
+
+  return parsed.toString().replace(/\/+$/, '');
 }
 
 function emptyToUndefined(value: string | undefined): string | undefined {

@@ -1,14 +1,26 @@
 import 'dotenv/config';
 import { createServer } from 'node:http';
 
-import { createApp } from './app.js';
+import { createApp, createAppResourceStore } from './app.js';
 import { loadConfig } from './config.js';
 import { createLogger } from './utils/logger.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();
   const logger = createLogger(config.logLevel);
-  const app = createApp(config, { logger });
+  const resourceStore = createAppResourceStore(config);
+
+  try {
+    const removed = await resourceStore.sweep();
+    logger.info('Resource store ready', { directory: config.resourceStoreDir, removed });
+  } catch (error) {
+    logger.warn('Resource store startup sweep failed', {
+      directory: config.resourceStoreDir,
+      message: error instanceof Error ? error.message : String(error)
+    });
+  }
+
+  const app = createApp(config, { logger, resourceStore });
   const server = createServer(app);
 
   server.listen(config.port, config.host, () => {

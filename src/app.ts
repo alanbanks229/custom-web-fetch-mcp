@@ -1,9 +1,18 @@
+import { STATUS_CODES } from 'node:http';
+
 import type { Express, NextFunction, Request, Response } from 'express';
 import { createMcpExpressApp } from '@modelcontextprotocol/sdk/server/express.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 
 import type { AppConfig } from './config.js';
 import { createMcpServer } from './mcp.js';
+import { hasValidDownloadSignature } from './services/download-link.js';
+import type { DownloadService } from './services/downloader.js';
+import { createDownloadService, sanitizeFilename } from './services/downloader.js';
+import { toWebFetchError, type WebFetchError } from './services/errors.js';
+import { createResourceReadService } from './services/resource-read.js';
+import type { LocatedResource, ResourceStore } from './services/resource-store.js';
+import { assertResourceId, createResourceStore } from './services/resource-store.js';
 import type { WebFetchService } from './services/web-fetch.js';
 import { createWebFetchService } from './services/web-fetch.js';
 import type { Logger } from './utils/logger.js';
@@ -13,12 +22,30 @@ import { RateLimiter } from './utils/rate-limiter.js';
 export interface AppDependencies {
   readonly logger?: Logger;
   readonly webFetch?: WebFetchService;
+  readonly resourceStore?: ResourceStore;
+  readonly download?: DownloadService;
+}
+
+export function createAppResourceStore(
+  config: Pick<AppConfig, 'resourceStoreDir' | 'resourceTtlMs' | 'maxDownloadBytes'>
+): ResourceStore {
+  return createResourceStore({
+    directory: config.resourceStoreDir,
+    ttlMs: config.resourceTtlMs,
+    maxBytes: config.maxDownloadBytes
+  });
 }
 
 export function createApp(config: AppConfig, dependencies: AppDependencies = {}): Express {
   const logger = dependencies.logger ?? createLogger(config.logLevel);
   const webFetch = dependencies.webFetch ?? createWebFetchService(config, logger);
+  const resourceStore = dependencies.resourceStore ?? createAppResourceStore(config);
+  const download = dependencies.download ?? createDownloadService(config, logger, resourceStore);
+  const resourceRead = createResourceReadService(config, logger, resourceStore);
   const rateLimiter = new RateLimiter(config.rateLimitWindowMs, config.rateLimitMax);
+  // Separate bucket: MCP polling while a transfer runs must not 429 the
+  // client's curl, and vice versa.
+  const downloadRateLimiter = new RateLimiter(config.rateLimitWindowMs, config.rateLimitMax);
   const app = createMcpExpressApp({
     host: config.host,
     allowedHosts: config.allowedHosts.length > 0 ? [...config.allowedHosts] : undefined
@@ -57,7 +84,12 @@ export function createApp(config: AppConfig, dependencies: AppDependencies = {})
       sessionIdGenerator: undefined,
       enableJsonResponse: true
     });
-    const server = createMcpServer(config, logger, webFetch);
+    const server = createMcpServer(
+      config,
+      logger,
+      { webFetch, download, resourceRead },
+      { publicBaseUrl: resolvePublicBaseUrl(req, config) }
+    );
 
     const cleanup = once(async () => {
       await Promise.allSettled([transport.close(), server.close()]);
@@ -87,6 +119,66 @@ export function createApp(config: AppConfig, dependencies: AppDependencies = {})
     res.status(405).set('Allow', 'POST').json(jsonRpcError(-32000, 'Method not allowed.'));
   });
 
+  app.get('/downloads/:resourceId', (req, res, next) => enforceDownloadAuth(req, res, next, config.apiKey));
+  app.get('/downloads/:resourceId', (req, res, next) => enforceRateLimit(req, res, next, downloadRateLimiter));
+  app.get('/downloads/:resourceId', async (req, res) => {
+    let located: LocatedResource;
+    try {
+      assertResourceId(req.params.resourceId);
+      located = await resourceStore.locate(req.params.resourceId);
+    } catch (error) {
+      sendStoreError(res, toWebFetchError(error));
+      return;
+    }
+
+    const { metadata } = located;
+    // send handles Range (206/416), HEAD, and conditional requests, streaming
+    // from disk so a resumed multi-GB transfer never sits in memory.
+    res.sendFile(
+      located.path,
+      {
+        headers: {
+          'Content-Type': metadata.contentType || 'application/octet-stream',
+          'Content-Disposition': `attachment; filename="${sanitizeFilename(metadata.filename) ?? metadata.resourceId}"`,
+          ETag: `"${metadata.sha256}"`,
+          'X-Content-Type-Options': 'nosniff'
+        },
+        dotfiles: 'allow',
+        etag: false,
+        lastModified: false,
+        cacheControl: false
+      },
+      (error?: SendFileError) => {
+        if (!error) {
+          return;
+        }
+
+        if (error.code === 'ECONNABORTED') {
+          logger.debug('Download aborted by client', { resourceId: metadata.resourceId });
+          return;
+        }
+
+        const status = typeof error.status === 'number' ? error.status : 500;
+        if (status >= 500) {
+          logger.warn('Download failed', { resourceId: metadata.resourceId, message: error.message });
+        }
+
+        if (res.headersSent) {
+          return;
+        }
+
+        for (const name of res.getHeaderNames()) {
+          res.removeHeader(name);
+        }
+
+        res
+          .set(error.headers ?? {})
+          .status(status)
+          .json({ error: { message: STATUS_CODES[status] ?? 'Download failed' } });
+      }
+    );
+  });
+
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     logger.error('Unhandled application error', formatError(error));
 
@@ -103,6 +195,61 @@ export function createApp(config: AppConfig, dependencies: AppDependencies = {})
   });
 
   return app;
+}
+
+interface SendFileError extends Error {
+  readonly status?: number;
+  readonly code?: string;
+  readonly headers?: Record<string, string>;
+}
+
+/**
+ * The address the calling client reached us at, so the downloadUrl we hand
+ * back is one it can actually fetch. config.host is usually 0.0.0.0.
+ */
+function resolvePublicBaseUrl(req: Request, config: Pick<AppConfig, 'publicBaseUrl' | 'host' | 'port'>): string {
+  if (config.publicBaseUrl) {
+    return config.publicBaseUrl;
+  }
+
+  const host = req.get('host');
+  if (host) {
+    try {
+      return new URL(`${req.protocol}://${host}`).origin;
+    } catch {
+      // Fall through to the configured address.
+    }
+  }
+
+  return `http://${config.host}:${config.port}`;
+}
+
+function sendStoreError(res: Response, error: WebFetchError): void {
+  if (error.type === 'PARSE_ERROR') {
+    res.status(400).json({ error: { type: error.type, message: error.message } });
+    return;
+  }
+
+  if (error.type === 'RESOURCE_NOT_FOUND') {
+    res.status(404).json({ error: { type: error.type, message: error.message } });
+    return;
+  }
+
+  res.status(500).json({ error: { message: 'Internal server error' } });
+}
+
+function enforceDownloadAuth(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+  apiKey: string | undefined
+): void {
+  if (apiKey && hasValidDownloadSignature(String(req.params.resourceId), req.query, apiKey)) {
+    next();
+    return;
+  }
+
+  enforceApiKey(req, res, next, apiKey);
 }
 
 function applyCors(
