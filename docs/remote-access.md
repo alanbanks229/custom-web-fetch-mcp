@@ -1,224 +1,80 @@
-# Remote Access Guide
+# Remote Access
 
-This guide shows how to run `web-fetch-mcp` on one machine and connect to it from another machine, VM, or remote MCP client.
+How to run `web-fetch-mcp` on one machine (A) and use it from another machine or VM (B) with Claude Code or Codex. This covers networking and client registration only. For using the tools, see the [README](../README.md) and [web_download.md](web_download.md).
 
-## Basic Model
+## 1. Server (Machine A)
 
-- Machine A runs `web-fetch-mcp`
-- Machine B runs an MCP client
-- Machine B reaches Machine A at:
-
-```text
-http://<server-ip>:3000/mcp
-```
-
-Important:
-
-- `localhost` only works on the same machine
-- for another machine or VM, use the server machine's reachable IP address or hostname
-
-## 1. Configure the Server
-
-Copy the sample environment file:
-
-```bash
-cp .env.example .env
-```
-
-Typical LAN-friendly settings:
+In `.env`, set these three. Everything else in [`.env.example`](../.env.example) can stay at its default.
 
 ```dotenv
-HOST=0.0.0.0
+HOST=0.0.0.0        # listen on the network, not just localhost
 PORT=3000
-LOG_LEVEL=info
-REQUEST_TIMEOUT_MS=30000
-MAX_FETCH_BYTES=10485760
-MAX_REDIRECTS=5
-DEFAULT_OUTPUT_CHARS=15000
-MAX_OUTPUT_CHARS=50000
-USER_AGENT=web-fetch-mcp/1.0
-RATE_LIMIT_WINDOW_MS=60000
-RATE_LIMIT_MAX=60
-API_KEY=replace-with-a-long-random-shared-secret
-CORS_ORIGIN=
-ALLOWED_HOSTS=
+API_KEY=            # a long random secret, e.g. from: openssl rand -hex 32
 ```
 
-Notes:
+Start the server with `npm run dev`, or `npm run build && npm start`. Neither reloads `.env`, so restart after editing it.
 
-- `HOST=0.0.0.0` exposes the service on the machine's network interfaces
-- `API_KEY` is recommended if the server is reachable by other machines
-- `ALLOWED_HOSTS` is optional and can be used to tighten host-header validation
+Then:
 
-## 2. Start the Server
+- **Firewall:** allow inbound TCP on `PORT`. On macOS, allow the `node` binary you actually run (`command -v node`). Each Node version is a separate binary, so a rule for an older version doesn't cover a newer one.
+- **Find A's address:** `ipconfig getifaddr en0` (macOS) or `hostname -I` (Linux).
 
-Development:
+## 2. Client (Machine B)
+
+Check that B can reach A:
 
 ```bash
-npm install
-npm run dev
+curl http://<server-ip>:3000/health     # {"status":"ok",...}
 ```
-
-Production-style:
-
-```bash
-npm install
-npm run build
-npm start
-```
-
-## 3. Find the Server Address
-
-Examples for the server machine:
-
-macOS:
-
-```bash
-ipconfig getifaddr en0
-```
-
-Linux:
-
-```bash
-hostname -I
-```
-
-Once you know the server address, the MCP endpoint becomes:
-
-```text
-http://<server-ip>:3001/mcp
-```
-
-## 4. Verify Connectivity
-
-From the client machine:
-
-```bash
-curl http://<server-ip>:3001/health
-```
-
-Then test the MCP endpoint:
-
-```bash
-curl -X POST http://<server-ip>:3001/mcp \
-  -H "Accept: application/json, text/event-stream" \
-  -H "Content-Type: application/json" \
-  -H "X-API-Key: <api-key>" \
-  -d '{
-    "jsonrpc": "2.0",
-    "method": "tools/list",
-    "params": {},
-    "id": 1
-  }'
-```
-
-If API-key auth is disabled, omit the `X-API-Key` header.
-
-## 5. Connect a Client
 
 ### Claude Code
 
-Add the remote server:
-
 ```bash
-claude mcp add --transport http web-fetch http://<server-ip>:3001/mcp
-```
-
-With API key:
-
-```bash
-claude mcp add --transport http \
+claude mcp add --transport http --scope user \
   --header "X-API-Key: <api-key>" \
-  web-fetch http://<server-ip>:3001/mcp
+  web-fetch http://<server-ip>:3000/mcp
 ```
 
-Useful commands:
-
-```bash
-claude mcp list
-claude mcp get web-fetch
-```
+Leave out `--header` if the server has no `API_KEY`. Check the entry with `claude mcp get web-fetch`.
 
 ### Codex
 
-Add this to `~/.codex/config.toml` or `.codex/config.toml`:
+In `~/.codex/config.toml` or `.codex/config.toml`:
 
 ```toml
 [mcp_servers.web_fetch]
-url = "http://<server-ip>:3001/mcp"
-startup_timeout_sec = 10
-tool_timeout_sec = 60
-enabled = true
-```
-
-With API key:
-
-```toml
-[mcp_servers.web_fetch]
-url = "http://<server-ip>:3001/mcp"
+url = "http://<server-ip>:3000/mcp"
 env_http_headers = { "X-API-Key" = "WEB_FETCH_MCP_API_KEY" }
 startup_timeout_sec = 10
 tool_timeout_sec = 60
 enabled = true
 ```
 
-Then set the environment variable on the Codex machine:
+Then `export WEB_FETCH_MCP_API_KEY=<api-key>` on that machine. Leave out `env_http_headers` if the server has no `API_KEY`.
+
+### VMs
+
+Bridged networking is simplest. With NAT you may need port forwarding. Either way, if the VM can't `curl` the health endpoint, it can't use the server.
+
+## When the Key or Address Changes
+
+Every client stores both the API key and A's address. If either changes, re-register each client, including A itself if it uses the server:
 
 ```bash
-export WEB_FETCH_MCP_API_KEY=<api-key>
+claude mcp remove web-fetch --scope user
+# then run the `claude mcp add` command above again
 ```
 
-## 6. VM Notes
-
-If the client runs inside a VM:
-
-- bridged networking is the simplest setup
-- with NAT, you may need port forwarding or an additional host-accessible adapter
-- if the server runs on the host machine, the VM still needs a valid route to the host IP and port
-
-Practical rule:
-
-- if the VM cannot `curl http://<server-ip>:3001/health`, it will not be able to use the MCP server
+To keep A's LAN address from changing, give it a DHCP reservation in your router.
 
 ## Troubleshooting
 
-### Another machine cannot connect
+| Symptom | Check |
+| --- | --- |
+| B can't connect | `HOST=0.0.0.0` (not `127.0.0.1`), the firewall, both machines on the same network, and no guest Wi-Fi / AP isolation |
+| `401` | The client's `X-API-Key` is missing or doesn't match the server's `API_KEY` |
+| `406` on a manual `curl` to `/mcp` | Add `-H "Accept: application/json, text/event-stream"` |
 
-Check:
+Don't expose this plain-HTTP server directly to the internet. Put HTTPS termination (a reverse proxy) and firewall rules in front of it.
 
-- `HOST` is `0.0.0.0`, not `127.0.0.1`
-- local firewall rules allow inbound TCP `3001`
-- both machines are on the same network or have a valid route between them
-- guest Wi-Fi or AP isolation is not blocking device-to-device traffic
-
-### Requests return `401`
-
-Check:
-
-- the client is sending `X-API-Key`
-- the value matches the server `API_KEY`
-
-### Manual MCP requests return `406`
-
-Include this header:
-
-```text
-Accept: application/json, text/event-stream
-```
-
-### Public internet exposure
-
-Do not expose plain HTTP directly to the internet.
-
-Use:
-
-- HTTPS termination at a reverse proxy
-- authentication
-- firewall rules or network restrictions
-
-## Reference
-
-The client examples above are patterned after the public MCP documentation for Claude Code and Codex:
-
-- https://code.claude.com/docs/en/mcp
-- https://developers.openai.com/codex/mcp/
+Client config formats follow the [Claude Code](https://code.claude.com/docs/en/mcp) and [Codex](https://developers.openai.com/codex/mcp/) MCP docs.
