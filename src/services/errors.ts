@@ -7,7 +7,9 @@ export type WebFetchErrorType =
   | 'UNSUPPORTED_CONTENT'
   | 'SIZE_LIMIT'
   | 'SELECTOR_NOT_FOUND'
-  | 'PARSE_ERROR';
+  | 'PARSE_ERROR'
+  | 'POINTER_NOT_FOUND'
+  | 'RESOURCE_NOT_FOUND';
 
 export interface WebFetchErrorOptions {
   readonly statusCode?: number;

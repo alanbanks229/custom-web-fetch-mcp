@@ -94,7 +94,7 @@ export function createWebFetchService(
       throw toWebFetchError(error, 'PARSE_ERROR');
     }
 
-    const chunked = paginateMarkdown(converted.markdown, request.chunk, request.chunkSize);
+    const chunked = paginateContent(converted.markdown, 'markdown', request.chunk, request.chunkSize);
     const metadata: WebFetchMetadata = {
       url: request.url,
       finalUrl: fetched.finalUrl,
@@ -118,7 +118,7 @@ export function createWebFetchService(
     });
 
     return {
-      markdown: chunked.markdown,
+      markdown: chunked.content,
       metadata,
       pagination: chunked.pagination
     };
@@ -159,12 +159,23 @@ function normalizeRequest(
   };
 }
 
-function paginateMarkdown(
-  markdown: string,
+export type ContentPaginationMode = 'raw' | 'markdown';
+
+/**
+ * Splits `content` into chunks and returns the one at `chunk`.
+ *
+ * "markdown" mode splits on block boundaries (headings, fenced code, blank
+ * lines) so a chunk edge never lands mid-structure. "raw" mode is for
+ * content with no such structure to respect (e.g. a stored resource read
+ * back verbatim) and just slices at `chunkSize`.
+ */
+export function paginateContent(
+  content: string,
+  mode: ContentPaginationMode,
   chunk: number,
   chunkSize: number
-): { markdown: string; pagination?: WebFetchPagination } {
-  const chunks = splitMarkdownIntoChunks(markdown, chunkSize);
+): { content: string; pagination?: WebFetchPagination } {
+  const chunks = mode === 'markdown' ? splitMarkdownIntoChunks(content, chunkSize) : splitRawIntoChunks(content, chunkSize);
   if (chunk >= chunks.length) {
     throw new WebFetchError('PARSE_ERROR', `Requested chunk ${chunk} is out of range for ${chunks.length} chunk(s)`);
   }
@@ -181,9 +192,22 @@ function paginateMarkdown(
       : undefined;
 
   return {
-    markdown: chunks[chunk] ?? '',
+    content: chunks[chunk] ?? '',
     pagination
   };
+}
+
+function splitRawIntoChunks(content: string, chunkSize: number): string[] {
+  if (content.length <= chunkSize) {
+    return [content];
+  }
+
+  const chunks: string[] = [];
+  for (let index = 0; index < content.length; index += chunkSize) {
+    chunks.push(content.slice(index, index + chunkSize));
+  }
+
+  return chunks;
 }
 
 function splitMarkdownIntoChunks(markdown: string, chunkSize: number): string[] {
