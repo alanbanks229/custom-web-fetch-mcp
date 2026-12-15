@@ -9,7 +9,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import type { Server } from 'node:http';
+import { once } from 'node:events';
+import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -114,6 +115,36 @@ test('guarded fetch refuses IP-literal private hosts at connect time even withou
     assert.equal(fixture.state.requests, 0);
   } finally {
     await stopHttpServer(fixture.server);
+  }
+});
+
+test('web_fetch and web_download refuse this machine\'s own global IPv6 address (reachable services on ::)', async (t) => {
+  const own = Object.values(os.networkInterfaces())
+    .flatMap((entries) => entries ?? [])
+    .find((entry) => entry.family === 'IPv6' && /^[23]/.test(entry.address));
+  if (!own) {
+    t.skip('no global IPv6 address on this machine');
+    return;
+  }
+
+  const state = { requests: 0 };
+  const server = createServer((_req, res) => {
+    state.requests += 1;
+    res.end('LOCAL-SERVICE');
+  });
+  server.listen(0, '::');
+  await once(server, 'listening');
+  const port = (server.address() as AddressInfo).port;
+  const url = `http://[${own.address}]:${port}/`;
+  try {
+    await assert.rejects(createGuardedFetch()(url), (error) => isUnsafeAddressError(error));
+    await expectUnsafe(fetchUrl(url, fetchOptions()));
+    await expectUnsafe(
+      createDownloadService(downloadConfig(), createLogger('error'), tempStore())({ url, waitMs: 5_000 })
+    );
+    assert.equal(state.requests, 0);
+  } finally {
+    await stopHttpServer(server);
   }
 });
 

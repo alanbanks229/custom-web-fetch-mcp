@@ -61,7 +61,7 @@ Pagination splits on markdown block boundaries (headings, code fences, blank lin
 Fetching (both tools):
 
 - only `http://` and `https://` URLs; URLs with embedded credentials are rejected
-- localhost and private/reserved IPv4 and IPv6 ranges are blocked, in every spelling (numeric and hex IPv4 forms, IPv4-mapped/translated and NAT64 IPv6, trailing-dot names). IPv6 is allowed only in global unicast `2000::/3` minus reserved blocks; anything unparseable is refused.
+- localhost and private/reserved IPv4 and IPv6 ranges are blocked, in every spelling (numeric and hex IPv4 forms, IPv4-mapped/translated and NAT64 IPv6, trailing-dot names). IPv6 is allowed only in global unicast `2000::/3` minus reserved blocks; anything unparseable is refused. This machine's own interface addresses and the subnets they sit on (for example its public IPv6 /64, which reaches the laptop and other LAN devices) are refused too.
 - addresses are checked twice: before the request (name and DNS records) and again at connect time, for every address the connection resolves to and for the connected peer, before any HTTP bytes are sent. A name that resolves differently between the check and the connection (DNS rebinding) is refused.
 - every redirect target goes through both checks before it's followed; `web_fetch` and `web_download` share the same checks
 - unread response bodies are cancelled so a slow upstream can't hold a connection open

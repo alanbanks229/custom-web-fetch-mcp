@@ -14,8 +14,14 @@ set -a
 . ./.env
 set +a
 
-if ! printf '%s' "${API_KEY:-}" | grep -Eq '^[A-Za-z0-9_-]{16,}$' ||
-  [ "${API_KEY}" = "your-secure-random-api-key-here" ]; then
+# Whole-string check (grep would accept a multi-line value if any line
+# matched); Caddy substitutes the value into the Caddyfile before parsing, so
+# anything but these characters could change the matcher, e.g. into a wildcard.
+case "${API_KEY:-}" in
+  '' | *[!A-Za-z0-9_-]* | your-secure-random-api-key-here) api_key_ok=no ;;
+  *) api_key_ok=yes ;;
+esac
+if [ "$api_key_ok" != yes ] || [ "${#API_KEY}" -lt 16 ]; then
   echo "context7: API_KEY in .env must be a random secret of at least 16 letters, digits, '-' or '_' (openssl rand -hex 32)" >&2
   exit 1
 fi

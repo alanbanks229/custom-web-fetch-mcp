@@ -4,6 +4,15 @@
 	# The admin API would serve this config, including the injected Context7
 	# key, to any local process. Restart Caddy to change config instead.
 	admin off
+
+	# Error entries (e.g. a 502 when Context7 is unreachable) go to the default
+	# logger and include request headers: keep the client's API key out of them.
+	log default {
+		format filter {
+			wrap console
+			request>headers>X-Api-Key delete
+		}
+	}
 }
 
 :3002 {

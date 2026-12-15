@@ -208,3 +208,44 @@ test('assertUrlIsSafe resolves names with the injected lookup and rejects any pr
     /Could not resolve/
   );
 });
+
+test('isPublicIp refuses this machine\'s own addresses and the subnets they sit on', () => {
+  const interfaces = {
+    en0: [
+      { address: '2601:600:9380:19a1:18c9:fb82:9746:a75d', netmask: 'ffff:ffff:ffff:ffff::', family: 'IPv6', mac: '', internal: false, cidr: '2601:600:9380:19a1:18c9:fb82:9746:a75d/64', scopeid: 0 },
+      { address: '81.2.69.160', netmask: '255.255.255.0', family: 'IPv4', mac: '', internal: false, cidr: '81.2.69.160/24' },
+      // A suspiciously broad prefix blocks only the address itself.
+      { address: '2a00:1450:4001::1', netmask: '::', family: 'IPv6', mac: '', internal: false, cidr: '2a00:1450:4001::1/0', scopeid: 0 }
+    ]
+  } as unknown as import('../src/utils/validators.js').NetworkInterfaces;
+
+  for (const address of [
+    '2601:600:9380:19a1:18c9:fb82:9746:a75d', // own address
+    '2601:600:9380:19a1::1', // same /64: another LAN device
+    '81.2.69.160',
+    '81.2.69.1',
+    '::ffff:81.2.69.1',
+    '2a00:1450:4001::1'
+  ]) {
+    assert.equal(isPublicIp(address, { interfaces }), false, address);
+  }
+
+  for (const address of ['2601:600:9380:19a2::1', '81.2.70.1', '2a00:1450:4001::2', '8.8.8.8']) {
+    assert.equal(isPublicIp(address, { interfaces }), true, address);
+  }
+});
+
+test('assertPublicIp uses the real interfaces: this machine\'s global IPv6 addresses are refused', async (t) => {
+  const os = await import('node:os');
+  const own = Object.values(os.networkInterfaces())
+    .flatMap((entries) => entries ?? [])
+    .filter((entry) => entry.family === 'IPv6' && /^[23]/.test(entry.address));
+  if (own.length === 0) {
+    t.skip('no global IPv6 address on this machine');
+    return;
+  }
+
+  for (const entry of own) {
+    assert.throws(() => assertPublicIp(entry.address), /private or reserved IPv6/, entry.address);
+  }
+});

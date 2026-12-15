@@ -1,5 +1,6 @@
 import dns from 'node:dns';
 import net from 'node:net';
+import os from 'node:os';
 import { promisify } from 'node:util';
 
 const MAX_URL_LENGTH = 4_096;
@@ -159,7 +160,20 @@ export function assertPublicIp(ipAddress: string): void {
   }
 }
 
-export function isPublicIp(ipAddress: string): boolean {
+export type NetworkInterfaces = NodeJS.Dict<os.NetworkInterfaceInfo[]>;
+
+export interface PublicIpOptions {
+  /** Test seam; defaults to os.networkInterfaces(), read on every call. */
+  readonly interfaces?: NetworkInterfaces;
+}
+
+/**
+ * True only for a public unicast address that is not on this machine's own
+ * networks. A globally routable address can still be local: the host's own
+ * IPv6 address (GUA) and the rest of its /64 are public by range but reach
+ * this laptop and the devices on its LAN.
+ */
+export function isPublicIp(ipAddress: string, options: PublicIpOptions = {}): boolean {
   if (typeof ipAddress !== 'string') {
     return false;
   }
@@ -170,28 +184,69 @@ export function isPublicIp(ipAddress: string): boolean {
     return false;
   }
 
+  let ipv4: string | undefined;
   switch (net.isIP(address)) {
     case 4:
-      return !BLOCKED_IPV4.check(address, 'ipv4');
-    case 6:
-      return isPublicIpv6(address);
+      ipv4 = address;
+      break;
+    case 6: {
+      const bytes = ipv6ToBytes(address);
+      if (!bytes) {
+        return false;
+      }
+
+      ipv4 = extractTranslatedIpv4(bytes);
+      if (ipv4 === undefined) {
+        if (!IPV6_GLOBAL_UNICAST.check(address, 'ipv6') || BLOCKED_IPV6_GLOBAL.check(address, 'ipv6')) {
+          return false;
+        }
+
+        return !localNetworks(options.interfaces).check(address, 'ipv6');
+      }
+      break;
+    }
     default:
       return false;
   }
+
+  return !BLOCKED_IPV4.check(ipv4, 'ipv4') && !localNetworks(options.interfaces).check(ipv4, 'ipv4');
 }
 
-function isPublicIpv6(address: string): boolean {
-  const bytes = ipv6ToBytes(address);
-  if (!bytes) {
-    return false;
+/** Minimum prefix lengths trusted from an interface; anything broader blocks just the address itself. */
+const MIN_LOCAL_PREFIX = { IPv4: 16, IPv6: 48 } as const;
+
+/**
+ * This machine's interface addresses and the subnets they sit on. Rebuilt on
+ * each call because addresses change (Wi-Fi networks, rotating IPv6 privacy
+ * addresses); the interface list is small.
+ */
+function localNetworks(interfaces: NetworkInterfaces = safeNetworkInterfaces()): net.BlockList {
+  const list = new net.BlockList();
+  for (const entries of Object.values(interfaces)) {
+    for (const entry of entries ?? []) {
+      const family = entry.family === 'IPv6' ? 'ipv6' : 'ipv4';
+      const address = entry.address.split('%')[0];
+      if (net.isIP(address) === 0) {
+        continue;
+      }
+
+      list.addAddress(address, family);
+      const prefix = entry.cidr ? Number.parseInt(entry.cidr.split('/')[1] ?? '', 10) : Number.NaN;
+      if (Number.isInteger(prefix) && prefix >= MIN_LOCAL_PREFIX[entry.family === 'IPv6' ? 'IPv6' : 'IPv4']) {
+        list.addSubnet(address, prefix, family);
+      }
+    }
   }
 
-  const embeddedIpv4 = extractTranslatedIpv4(bytes);
-  if (embeddedIpv4 !== undefined) {
-    return !BLOCKED_IPV4.check(embeddedIpv4, 'ipv4');
-  }
+  return list;
+}
 
-  return IPV6_GLOBAL_UNICAST.check(address, 'ipv6') && !BLOCKED_IPV6_GLOBAL.check(address, 'ipv6');
+function safeNetworkInterfaces(): NetworkInterfaces {
+  try {
+    return os.networkInterfaces();
+  } catch {
+    return {};
+  }
 }
 
 /**
