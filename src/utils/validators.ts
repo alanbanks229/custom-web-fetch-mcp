@@ -1,5 +1,6 @@
-import dns from 'node:dns/promises';
+import dns from 'node:dns';
 import net from 'node:net';
+import { promisify } from 'node:util';
 
 const MAX_URL_LENGTH = 4_096;
 const BLOCKED_HOSTNAMES = new Set([
@@ -8,8 +9,12 @@ const BLOCKED_HOSTNAMES = new Set([
   'host.docker.internal'
 ]);
 
+/** Callback-style `dns.lookup`; injectable so tests can control resolution without real DNS. */
+export type LookupFunction = typeof dns.lookup;
+
 export interface UrlSafetyOptions {
   readonly allowPrivateHosts?: boolean;
+  readonly lookup?: LookupFunction;
 }
 
 export class UrlValidationError extends Error {
@@ -32,6 +37,45 @@ export class HostResolutionError extends Error {
     this.name = 'HostResolutionError';
   }
 }
+
+const IPV4_MESSAGE = 'Access to private or reserved IPv4 ranges is not allowed';
+const IPV6_MESSAGE = 'Access to private or reserved IPv6 ranges is not allowed';
+
+/** Every IPv4 range that is not ordinary public unicast. */
+const BLOCKED_IPV4 = blockList('ipv4', [
+  ['0.0.0.0', 8], // "this network"
+  ['10.0.0.0', 8], // private
+  ['100.64.0.0', 10], // carrier-grade NAT
+  ['127.0.0.0', 8], // loopback
+  ['169.254.0.0', 16], // link-local, includes cloud metadata 169.254.169.254
+  ['172.16.0.0', 12], // private
+  ['192.0.0.0', 24], // IETF protocol assignments
+  ['192.0.2.0', 24], // TEST-NET-1
+  ['192.88.99.0', 24], // 6to4 relay anycast
+  ['192.168.0.0', 16], // private
+  ['198.18.0.0', 15], // benchmarking
+  ['198.51.100.0', 24], // TEST-NET-2
+  ['203.0.113.0', 24], // TEST-NET-3
+  ['224.0.0.0', 4], // multicast
+  ['240.0.0.0', 4] // reserved, includes broadcast
+]);
+
+/**
+ * IPv6 is checked allow-first: only global unicast (2000::/3) can pass, so
+ * loopback, unspecified, IPv4-compatible, ULA, link-/site-local, multicast,
+ * discard and any future non-global range fail closed. These are the
+ * non-public blocks inside 2000::/3.
+ */
+const IPV6_GLOBAL_UNICAST = blockList('ipv6', [['2000::', 3]]);
+const BLOCKED_IPV6_GLOBAL = blockList('ipv6', [
+  ['2001::', 32], // Teredo (embeds an arbitrary IPv4 address)
+  ['2001:2::', 48], // benchmarking
+  ['2001:10::', 28], // ORCHID
+  ['2001:20::', 28], // ORCHIDv2
+  ['2001:db8::', 32], // documentation
+  ['2002::', 16], // 6to4 (embeds an arbitrary IPv4 address)
+  ['3fff::', 20] // documentation
+]);
 
 export function validateUrlInput(urlValue: string): URL {
   if (typeof urlValue !== 'string' || urlValue.trim().length === 0) {
@@ -60,12 +104,20 @@ export function validateUrlInput(urlValue: string): URL {
   return parsedUrl;
 }
 
+/**
+ * Pre-request check: refuses blocked names, IP-literal hosts in non-public
+ * ranges, and names any of whose current DNS records is non-public. It does
+ * not by itself stop DNS rebinding; the connect-time guard in
+ * guarded-fetch.ts does that.
+ */
 export async function assertUrlIsSafe(parsedUrl: URL, options: UrlSafetyOptions = {}): Promise<void> {
   if (options.allowPrivateHosts) {
     return;
   }
 
-  const hostname = stripIpv6Brackets(parsedUrl.hostname).toLowerCase();
+  // The WHATWG parser has already normalised numeric IPv4 spellings
+  // (2130706433, 0x7f.1, 0177.0.0.1, 127.1) to dotted form.
+  const hostname = stripIpv6Brackets(parsedUrl.hostname).toLowerCase().replace(/\.+$/, '');
   if (hostname.length === 0) {
     throw new UnsafeUrlError('URL hostname is required');
   }
@@ -74,20 +126,24 @@ export async function assertUrlIsSafe(parsedUrl: URL, options: UrlSafetyOptions 
     throw new UnsafeUrlError('Access to localhost is not allowed');
   }
 
-  const ipVersion = net.isIP(hostname);
-  if (ipVersion !== 0) {
+  if (net.isIP(hostname) !== 0) {
     assertPublicIp(hostname);
     return;
   }
 
-  let records;
+  const lookupAll = promisify(options.lookup ?? dns.lookup) as (
+    hostname: string,
+    options: dns.LookupAllOptions
+  ) => Promise<dns.LookupAddress[]>;
+
+  let records: dns.LookupAddress[];
   try {
-    records = await dns.lookup(hostname, { all: true, verbatim: true });
+    records = await lookupAll(hostname, { all: true, verbatim: true });
   } catch (error) {
     throw new HostResolutionError(`Could not resolve hostname: ${hostname}`, { cause: error });
   }
 
-  if (records.length === 0) {
+  if (!Array.isArray(records) || records.length === 0) {
     throw new HostResolutionError(`Could not resolve hostname: ${hostname}`);
   }
 
@@ -96,107 +152,113 @@ export async function assertUrlIsSafe(parsedUrl: URL, options: UrlSafetyOptions 
   }
 }
 
+/** Throws UnsafeUrlError unless `ipAddress` is a public unicast address. Anything unparseable is refused. */
 export function assertPublicIp(ipAddress: string): void {
-  const normalizedIp = normalizeIp(ipAddress);
-  const version = net.isIP(normalizedIp);
-
-  if (version === 4 && isPrivateIpv4(normalizedIp)) {
-    throw new UnsafeUrlError('Access to private or reserved IPv4 ranges is not allowed');
-  }
-
-  if (version === 6 && isPrivateIpv6(normalizedIp)) {
-    throw new UnsafeUrlError('Access to private or reserved IPv6 ranges is not allowed');
+  if (!isPublicIp(ipAddress)) {
+    throw new UnsafeUrlError(net.isIPv4(stripIpv6Brackets(String(ipAddress))) ? IPV4_MESSAGE : IPV6_MESSAGE);
   }
 }
 
-function normalizeIp(ipAddress: string): string {
-  const withoutBrackets = stripIpv6Brackets(ipAddress);
-  const lower = withoutBrackets.toLowerCase();
-
-  if (lower.startsWith('::ffff:')) {
-    return lower.slice('::ffff:'.length);
+export function isPublicIp(ipAddress: string): boolean {
+  if (typeof ipAddress !== 'string') {
+    return false;
   }
 
-  return lower;
+  const address = stripIpv6Brackets(ipAddress).toLowerCase();
+  // A zone id ("fe80::1%en0") only appears on scoped, non-global addresses.
+  if (address.includes('%')) {
+    return false;
+  }
+
+  switch (net.isIP(address)) {
+    case 4:
+      return !BLOCKED_IPV4.check(address, 'ipv4');
+    case 6:
+      return isPublicIpv6(address);
+    default:
+      return false;
+  }
+}
+
+function isPublicIpv6(address: string): boolean {
+  const bytes = ipv6ToBytes(address);
+  if (!bytes) {
+    return false;
+  }
+
+  const embeddedIpv4 = extractTranslatedIpv4(bytes);
+  if (embeddedIpv4 !== undefined) {
+    return !BLOCKED_IPV4.check(embeddedIpv4, 'ipv4');
+  }
+
+  return IPV6_GLOBAL_UNICAST.check(address, 'ipv6') && !BLOCKED_IPV6_GLOBAL.check(address, 'ipv6');
+}
+
+/**
+ * IPv6 forms whose traffic is delivered to an embedded IPv4 address and which
+ * are therefore judged by the IPv4 rules: IPv4-mapped (::ffff:0:0/96),
+ * IPv4-translated (::ffff:0:0:0/96) and well-known NAT64 (64:ff9b::/96), so
+ * DNS64 networks keep working while 64:ff9b::7f00:1 is refused.
+ */
+function extractTranslatedIpv4(bytes: Uint8Array): string | undefined {
+  const isZero = (from: number, to: number) => bytes.subarray(from, to).every((byte) => byte === 0);
+  const mapped = isZero(0, 10) && bytes[10] === 0xff && bytes[11] === 0xff;
+  const translated = isZero(0, 8) && bytes[8] === 0xff && bytes[9] === 0xff && isZero(10, 12);
+  const nat64 = bytes[0] === 0x00 && bytes[1] === 0x64 && bytes[2] === 0xff && bytes[3] === 0x9b && isZero(4, 12);
+
+  return mapped || translated || nat64 ? Array.from(bytes.subarray(12, 16)).join('.') : undefined;
+}
+
+/** Expands a string already accepted by net.isIPv6 (no zone id) to 16 bytes. */
+function ipv6ToBytes(address: string): Uint8Array | undefined {
+  let text = address;
+  const lastColon = text.lastIndexOf(':');
+  const tail = text.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    if (!net.isIPv4(tail)) {
+      return undefined;
+    }
+
+    const [a, b, c, d] = tail.split('.').map(Number);
+    text = `${text.slice(0, lastColon + 1)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+
+  const halves = text.split('::');
+  if (halves.length > 2) {
+    return undefined;
+  }
+
+  const head = halves[0] ? halves[0].split(':') : [];
+  const rest = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - head.length - rest.length;
+  if ((halves.length === 2 && missing < 1) || (halves.length === 1 && missing !== 0)) {
+    return undefined;
+  }
+
+  const groups = [...head, ...Array<string>(halves.length === 2 ? missing : 0).fill('0'), ...rest];
+  const bytes = new Uint8Array(16);
+  for (const [index, group] of groups.entries()) {
+    if (!/^[0-9a-f]{1,4}$/.test(group)) {
+      return undefined;
+    }
+
+    const value = Number.parseInt(group, 16);
+    bytes[index * 2] = value >> 8;
+    bytes[index * 2 + 1] = value & 0xff;
+  }
+
+  return bytes;
+}
+
+function blockList(family: 'ipv4' | 'ipv6', subnets: ReadonlyArray<readonly [string, number]>): net.BlockList {
+  const list = new net.BlockList();
+  for (const [network, prefix] of subnets) {
+    list.addSubnet(network, prefix, family);
+  }
+
+  return list;
 }
 
 function stripIpv6Brackets(value: string): string {
   return value.replace(/^\[/, '').replace(/\]$/, '');
-}
-
-function isPrivateIpv4(ipAddress: string): boolean {
-  const octets = ipAddress.split('.').map((part) => Number.parseInt(part, 10));
-  const [a, b] = octets;
-
-  if (octets.length !== 4 || octets.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
-    return true;
-  }
-
-  if (a === 0 || a === 10 || a === 127) {
-    return true;
-  }
-
-  if (a === 100 && b >= 64 && b <= 127) {
-    return true;
-  }
-
-  if (a === 169 && b === 254) {
-    return true;
-  }
-
-  if (a === 172 && b >= 16 && b <= 31) {
-    return true;
-  }
-
-  if (a === 192) {
-    if (b === 0 || b === 168) {
-      return true;
-    }
-
-    if (b === 0 && octets[2] === 2) {
-      return true;
-    }
-
-    if (b === 88 && octets[2] === 99) {
-      return true;
-    }
-  }
-
-  if (a === 198) {
-    if (b === 18 || b === 19) {
-      return true;
-    }
-
-    if (b === 51 && octets[2] === 100) {
-      return true;
-    }
-  }
-
-  if (a === 203 && b === 0 && octets[2] === 113) {
-    return true;
-  }
-
-  if (a >= 224 || a === 255) {
-    return true;
-  }
-
-  return false;
-}
-
-function isPrivateIpv6(ipAddress: string): boolean {
-  if (
-    ipAddress === '::' ||
-    ipAddress === '::1' ||
-    ipAddress.startsWith('fc') ||
-    ipAddress.startsWith('fd') ||
-    ipAddress.startsWith('fe8') ||
-    ipAddress.startsWith('fe9') ||
-    ipAddress.startsWith('fea') ||
-    ipAddress.startsWith('feb') ||
-    ipAddress.startsWith('ff')
-  ) {
-    return true;
-  }
-
-  return ipAddress.startsWith('2001:db8');
 }
