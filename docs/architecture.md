@@ -61,8 +61,10 @@ Pagination splits on markdown block boundaries (headings, code fences, blank lin
 Fetching (both tools):
 
 - only `http://` and `https://` URLs; URLs with embedded credentials are rejected
-- localhost and private/reserved IPv4 and IPv6 ranges are blocked
-- every redirect target is revalidated before it's followed
+- localhost and private/reserved IPv4 and IPv6 ranges are blocked, in every spelling (numeric and hex IPv4 forms, IPv4-mapped/translated and NAT64 IPv6, trailing-dot names). IPv6 is allowed only in global unicast `2000::/3` minus reserved blocks; anything unparseable is refused.
+- addresses are checked twice: before the request (name and DNS records) and again at connect time, for every address the connection resolves to and for the connected peer, before any HTTP bytes are sent. A name that resolves differently between the check and the connection (DNS rebinding) is refused.
+- every redirect target goes through both checks before it's followed; `web_fetch` and `web_download` share the same checks
+- unread response bodies are cancelled so a slow upstream can't hold a connection open
 - timeouts and size caps are enforced; a per-request timeout can only shorten the server's
 
 Downloads, additionally:
@@ -77,8 +79,8 @@ Downloads, additionally:
 
 Server:
 
-- optional `X-API-Key` auth, also accepted by `GET /downloads/:resourceId`
-- in-memory rate limiting per client IP, with separate buckets for `POST /mcp` and `GET /downloads`
+- `X-API-Key` auth, also accepted by `GET /downloads/:resourceId`, compared in constant time. The server refuses to start when `HOST` is not loopback and `API_KEY` is unset, or when `API_KEY` is shorter than 16 characters or the `.env.example` placeholder. There is no override.
+- in-memory rate limiting per client IP (the TCP peer address; `X-Forwarded-For` is ignored), with separate buckets for `POST /mcp` and `GET /downloads`
 - optional host-header allowlist (`ALLOWED_HOSTS`)
 
 ## Operational Notes

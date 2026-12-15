@@ -1,12 +1,30 @@
-:3002 {
-  log {
-    output stdout
-    format console
-  }
+# Context7 proxy. Start with `npm run context7` (scripts/context7.sh), which
+# loads .env and refuses to start without a valid API_KEY and CONTEXT7_API_KEY.
+{
+	# The admin API would serve this config, including the injected Context7
+	# key, to any local process. Restart Caddy to change config instead.
+	admin off
+}
 
-  reverse_proxy https://mcp.context7.com {
-    header_up Host mcp.context7.com
-    header_up CONTEXT7_API_KEY {$CONTEXT7_API_KEY}
-    flush_interval -1
-  }
+:3002 {
+	log {
+		output stdout
+		format filter {
+			wrap console
+			# Never write the client's API key to the access log.
+			request>headers>X-Api-Key delete
+		}
+	}
+
+	# Same key as web-fetch-mcp. Only this exact header value is accepted.
+	@unauthorized not header X-API-Key {$API_KEY}
+	respond @unauthorized `{"error":"Unauthorized"}` 401
+
+	reverse_proxy https://mcp.context7.com {
+		header_up Host mcp.context7.com
+		# Context7 must never receive our API key.
+		header_up -X-API-Key
+		header_up CONTEXT7_API_KEY {$CONTEXT7_API_KEY}
+		flush_interval -1
+	}
 }

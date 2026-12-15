@@ -27,12 +27,13 @@ Other laptops on the same network should point at (pseudocode):
 ```json
     "mcpServers": {
       "context7-local": {
-        "url": "http://192.168.1.136:3002/mcp"
+        "url": "http://192.168.1.136:3002/mcp",
+        "headers": { "X-API-Key": "<API_KEY from the laptop's .env>" }
       }
     }
 ```
 
-The remote client does not need the Context7 API key. Caddy injects it upstream.
+The remote client does not need the Context7 API key (Caddy injects it upstream), but it must send the server's `API_KEY` as `X-API-Key`; requests without it get `401`.
 
 ## Find Your Laptop IP
 
@@ -52,6 +53,7 @@ Context7 does not expose a `/health` endpoint. Test the MCP endpoint directly:
 
 ```bash
 curl -i -N -X POST http://192.168.1.136:3002/mcp \
+  -H 'X-API-Key: <api-key>' \
   -H 'Accept: application/json, text/event-stream' \
   -H 'Content-Type: application/json' \
   -H 'MCP-Protocol-Version: 2025-06-18' \
@@ -70,7 +72,9 @@ curl -i -N -X POST http://192.168.1.136:3002/mcp \
 ## Add to Claude Code on Remote Machine
 
 ```bash
-claude mcp add --transport http context7 http://<your-laptop-ip>:3002/mcp
+claude mcp add --transport http --scope user \
+  --header "X-API-Key: <api-key>" \
+  context7 http://<your-laptop-ip>:3002/mcp
 ```
 
 Or add to `~/.claude/settings.json`:
@@ -79,7 +83,8 @@ Or add to `~/.claude/settings.json`:
 {
   "mcpServers": {
     "context7-local": {
-      "url": "http://<your-laptop-ip>:3002/mcp"
+      "url": "http://<your-laptop-ip>:3002/mcp",
+      "headers": { "X-API-Key": "<api-key>" }
     }
   }
 }
@@ -88,7 +93,7 @@ Or add to `~/.claude/settings.json`:
 ## Firewall Notes
 
 - Ensure port 3002 is allowed through your firewall
-- Caddy listens on `:3002`, which accepts connections on all interfaces
+- Caddy listens on `:3002`, which accepts connections on all interfaces; only requests with the right `X-API-Key` are proxied
 - Both machines must be on the same network or have a valid route between them
 
 ## Stopping the Server

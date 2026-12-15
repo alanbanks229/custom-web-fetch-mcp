@@ -9,8 +9,10 @@ In `.env`, set these three. Everything else in [`.env.example`](../.env.example)
 ```dotenv
 HOST=0.0.0.0        # listen on the network, not just localhost
 PORT=3000
-API_KEY=            # a long random secret, e.g. from: openssl rand -hex 32
+API_KEY=            # required with HOST=0.0.0.0: openssl rand -hex 32
 ```
+
+The server refuses to start if `HOST` is not loopback and `API_KEY` is empty, shorter than 16 characters, or the `.env.example` placeholder.
 
 Start the server with `npm run dev`, or `npm run build && npm start`. Neither reloads `.env`, so restart after editing it.
 
@@ -35,7 +37,7 @@ claude mcp add --transport http --scope user \
   web-fetch http://<server-ip>:3000/mcp
 ```
 
-Leave out `--header` if the server has no `API_KEY`. Check the entry with `claude mcp get web-fetch`.
+Check the entry with `claude mcp get web-fetch`.
 
 ### Codex
 
@@ -50,7 +52,7 @@ tool_timeout_sec = 60
 enabled = true
 ```
 
-Then `export WEB_FETCH_MCP_API_KEY=<api-key>` on that machine. Leave out `env_http_headers` if the server has no `API_KEY`.
+Then `export WEB_FETCH_MCP_API_KEY=<api-key>` on that machine.
 
 ### VMs
 
