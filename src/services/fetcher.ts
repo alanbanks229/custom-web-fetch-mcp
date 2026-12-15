@@ -1,10 +1,12 @@
 import { WebFetchError, isWebFetchError } from './errors.js';
+import { createGuardedFetch, isUnsafeAddressError } from '../utils/guarded-fetch.js';
 import {
   HostResolutionError,
   UnsafeUrlError,
   UrlValidationError,
   assertUrlIsSafe,
-  validateUrlInput
+  validateUrlInput,
+  type LookupFunction
 } from '../utils/validators.js';
 
 export type ContentKind = 'html' | 'markdown' | 'plain' | 'json' | 'xml';
@@ -16,6 +18,8 @@ export interface FetchUrlOptions {
   readonly userAgent: string;
   readonly allowPrivateHosts?: boolean;
   readonly fetchFn?: typeof fetch;
+  /** Test seam: used for both the pre-request check and the connect-time guard. */
+  readonly lookup?: LookupFunction;
 }
 
 export interface FetchResult {
@@ -29,9 +33,10 @@ export interface FetchResult {
 }
 
 export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Promise<FetchResult> {
-  const fetchFn = options.fetchFn ?? fetch;
+  const fetchFn =
+    options.fetchFn ?? createGuardedFetch({ allowPrivateHosts: options.allowPrivateHosts, lookup: options.lookup });
   let currentUrl = parseRequestedUrl(urlValue);
-  await assertSafeUrl(currentUrl, options.allowPrivateHosts);
+  await assertSafeUrl(currentUrl, options.allowPrivateHosts, options.lookup);
 
   const deadline = Date.now() + options.timeoutMs;
   let redirectCount = 0;
@@ -57,6 +62,7 @@ export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Prom
       });
 
       if (isRedirect(response.status)) {
+        await discardBody(response);
         if (redirectCount >= options.maxRedirects) {
           throw new WebFetchError('NETWORK', `Redirect limit exceeded (${options.maxRedirects})`, {
             statusCode: response.status
@@ -75,12 +81,13 @@ export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Prom
         }
 
         currentUrl = toRedirectUrl(location, currentUrl);
-        await assertSafeUrl(currentUrl, options.allowPrivateHosts);
+        await assertSafeUrl(currentUrl, options.allowPrivateHosts, options.lookup);
         redirectCount += 1;
         continue;
       }
 
       if (!response.ok) {
+        await discardBody(response);
         throw new WebFetchError(
           'HTTP_ERROR',
           `Upstream responded with HTTP ${response.status} ${response.statusText}`.trim(),
@@ -95,6 +102,7 @@ export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Prom
       if (contentLengthHeader) {
         const contentLength = Number.parseInt(contentLengthHeader, 10);
         if (Number.isFinite(contentLength) && contentLength > options.maxBytes) {
+          await discardBody(response);
           throw new WebFetchError('SIZE_LIMIT', `Response exceeds the maximum size of ${options.maxBytes} bytes`);
         }
       }
@@ -131,6 +139,10 @@ export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Prom
         throw new WebFetchError('UNSAFE_URL', error.message, { cause: error });
       }
 
+      if (isUnsafeAddressError(error)) {
+        throw new WebFetchError('UNSAFE_URL', 'Access to private or reserved IP ranges is not allowed', { cause: error });
+      }
+
       if (error instanceof HostResolutionError) {
         throw new WebFetchError('NETWORK', error.message, {
           cause: error,
@@ -157,9 +169,13 @@ export function parseRequestedUrl(urlValue: string): URL {
   }
 }
 
-export async function assertSafeUrl(url: URL, allowPrivateHosts: boolean | undefined): Promise<void> {
+export async function assertSafeUrl(
+  url: URL,
+  allowPrivateHosts: boolean | undefined,
+  lookup?: LookupFunction
+): Promise<void> {
   try {
-    await assertUrlIsSafe(url, { allowPrivateHosts });
+    await assertUrlIsSafe(url, { allowPrivateHosts, lookup });
   } catch (error) {
     if (error instanceof UnsafeUrlError) {
       throw new WebFetchError('UNSAFE_URL', error.message, { cause: error });
@@ -196,6 +212,11 @@ export function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError';
 }
 
+/** Releases the connection of a response whose body will not be read. */
+export async function discardBody(response: Response): Promise<void> {
+  await response.body?.cancel().catch(() => undefined);
+}
+
 async function readTextBody(
   response: Response,
   maxBytes: number,
@@ -224,6 +245,7 @@ async function readTextBody(
 
     totalBytes += value.byteLength;
     if (totalBytes > maxBytes) {
+      await reader.cancel().catch(() => undefined);
       throw new WebFetchError('SIZE_LIMIT', `Response exceeds the maximum size of ${maxBytes} bytes`);
     }
 

@@ -20,6 +20,7 @@
     "express": "^5.2.1",
     "turndown": "^7.2.2",
     "turndown-plugin-gfm": "^1.0.2",
+    "undici": "^7.30.5",
     "zod": "^4.6.7"
   },
   "devDependencies": {

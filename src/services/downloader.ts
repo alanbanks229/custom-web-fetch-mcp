@@ -5,7 +5,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { AppConfig } from '../config.js';
 import type { Logger } from '../utils/logger.js';
 import { WebFetchError, isWebFetchError, toWebFetchError } from './errors.js';
-import { assertSafeUrl, isAbortError, isRedirect, parseRequestedUrl, toRedirectUrl } from './fetcher.js';
+import { assertSafeUrl, discardBody, isAbortError, isRedirect, parseRequestedUrl, toRedirectUrl } from './fetcher.js';
+import { createGuardedFetch, isUnsafeAddressError } from '../utils/guarded-fetch.js';
+import type { LookupFunction } from '../utils/validators.js';
 import type { ResourceMetadata, ResourceStore } from './resource-store.js';
 
 export interface DownloadRequest {
@@ -30,6 +32,8 @@ export type DownloadService = (request: DownloadRequest) => Promise<DownloadOutc
 export interface DownloadServiceOptions {
   readonly allowPrivateHosts?: boolean;
   readonly fetchFn?: typeof fetch;
+  /** Test seam: used for both the pre-request check and the connect-time guard. */
+  readonly lookup?: LookupFunction;
 }
 
 interface JobProgress {
@@ -77,7 +81,8 @@ export function createDownloadService(
   store: ResourceStore,
   options: DownloadServiceOptions = {}
 ): DownloadService {
-  const fetchFn = options.fetchFn ?? fetch;
+  const fetchFn =
+    options.fetchFn ?? createGuardedFetch({ allowPrivateHosts: options.allowPrivateHosts, lookup: options.lookup });
   const jobs = new Map<string, DownloadJob>();
 
   function prune(now: number): void {
@@ -141,7 +146,7 @@ export function createDownloadService(
     });
 
     try {
-      await assertSafeUrl(requestedUrl, options.allowPrivateHosts);
+      await assertSafeUrl(requestedUrl, options.allowPrivateHosts, options.lookup);
 
       let currentUrl = requestedUrl;
       let redirectCount = 0;
@@ -167,7 +172,7 @@ export function createDownloadService(
           break;
         }
 
-        await response.body?.cancel();
+        await discardBody(response);
         if (redirectCount >= config.maxRedirects) {
           throw new WebFetchError('NETWORK', `Redirect limit exceeded (${config.maxRedirects})`, {
             statusCode: response.status
@@ -184,12 +189,12 @@ export function createDownloadService(
         }
 
         currentUrl = toRedirectUrl(location, currentUrl);
-        await assertSafeUrl(currentUrl, options.allowPrivateHosts);
+        await assertSafeUrl(currentUrl, options.allowPrivateHosts, options.lookup);
         redirectCount += 1;
       }
 
       if (!response.ok) {
-        await response.body?.cancel();
+        await discardBody(response);
         throw new WebFetchError(
           'HTTP_ERROR',
           `Upstream responded with HTTP ${response.status} ${response.statusText}`.trim(),
@@ -203,7 +208,7 @@ export function createDownloadService(
 
       const contentLength = parseContentLength(response.headers.get('content-length'));
       if (contentLength !== undefined && contentLength > config.maxDownloadBytes) {
-        await response.body?.cancel();
+        await discardBody(response);
         throw new WebFetchError(
           'SIZE_LIMIT',
           `Response is ${contentLength} bytes, which exceeds the maximum download size of ${config.maxDownloadBytes} bytes (MAX_DOWNLOAD_BYTES)`
@@ -248,6 +253,10 @@ export function createDownloadService(
 
       if (isWebFetchError(error)) {
         throw error;
+      }
+
+      if (isUnsafeAddressError(error)) {
+        throw new WebFetchError('UNSAFE_URL', 'Access to private or reserved IP ranges is not allowed', { cause: error });
       }
 
       throw new WebFetchError('NETWORK', error instanceof Error ? error.message : String(error), { cause: error });
