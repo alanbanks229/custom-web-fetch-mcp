@@ -142,7 +142,7 @@ export function createMcpServer(
       .max(config.maxOutputChars)
       .default(config.defaultOutputChars)
       .describe(`Maximum characters to return in one chunk (1-${config.maxOutputChars})`),
-    selector: z.string().min(1).optional().describe('Optional CSS selector for targeted HTML extraction'),
+    selector: z.string().min(1).max(1_000).optional().describe('Optional CSS selector for targeted HTML extraction'),
     extractMain: z.boolean().default(true).describe('Whether to prefer main content extraction heuristics'),
     includeLinks: z.boolean().default(true).describe('Whether markdown links should include destination URLs'),
     includeImages: z.boolean().default(false).describe('Whether images should be preserved as markdown image text'),

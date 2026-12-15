@@ -1,3 +1,4 @@
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -29,6 +30,8 @@ export interface AppConfig {
 
 const DEFAULT_SERVER_NAME = 'web-fetch-mcp';
 const DEFAULT_SERVER_VERSION = '1.0.0';
+const MIN_API_KEY_LENGTH = 16;
+const PLACEHOLDER_API_KEYS = new Set(['your-secure-random-api-key-here', 'changeme', 'change-me']);
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const config: AppConfig = {
@@ -77,7 +80,47 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error('Environment variable RESOURCE_TTL_MS must be greater than 0');
   }
 
+  assertAccessControl(config);
+
   return config;
+}
+
+/**
+ * Fails closed: a server other machines can reach must require an API key,
+ * and the key must not be trivially guessable. There is no override.
+ */
+function assertAccessControl(config: Pick<AppConfig, 'host' | 'apiKey'>): void {
+  if (config.apiKey !== undefined) {
+    if (config.apiKey.length < MIN_API_KEY_LENGTH || PLACEHOLDER_API_KEYS.has(config.apiKey.toLowerCase())) {
+      throw new Error(
+        `Environment variable API_KEY must be a random secret of at least ${MIN_API_KEY_LENGTH} characters ` +
+          '(for example from: openssl rand -hex 32)'
+      );
+    }
+
+    return;
+  }
+
+  if (!isLoopbackHost(config.host)) {
+    throw new Error(
+      `Environment variable API_KEY is required when HOST (${config.host}) is not a loopback address: ` +
+        'without it anyone who can reach this machine on the network can use the server. ' +
+        'Set API_KEY (for example from: openssl rand -hex 32) or set HOST=127.0.0.1.'
+    );
+  }
+}
+
+export function isLoopbackHost(host: string): boolean {
+  const value = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (value === 'localhost') {
+    return true;
+  }
+
+  if (net.isIPv4(value)) {
+    return value.startsWith('127.');
+  }
+
+  return value === '::1' || value === '0:0:0:0:0:0:0:1';
 }
 
 function parseNumber(value: string | undefined, fallback: number, name: string): number {

@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { STATUS_CODES } from 'node:http';
 
 import type { Express, NextFunction, Request, Response } from 'express';
@@ -303,12 +304,22 @@ function enforceApiKey(
     return;
   }
 
-  if (req.header('x-api-key') !== apiKey) {
+  if (!apiKeyMatches(req.header('x-api-key'), apiKey)) {
     res.status(401).json({ error: 'Unauthorized' });
     return;
   }
 
   next();
+}
+
+/** Constant-time comparison; hashing first makes the inputs equal length. */
+export function apiKeyMatches(provided: string | undefined, expected: string): boolean {
+  if (typeof provided !== 'string') {
+    return false;
+  }
+
+  const digest = (value: string) => createHash('sha256').update(value, 'utf8').digest();
+  return timingSafeEqual(digest(provided), digest(expected));
 }
 
 function enforceRateLimit(
@@ -336,13 +347,13 @@ function enforceRateLimit(
   next();
 }
 
+/**
+ * The TCP peer address. X-Forwarded-For is deliberately ignored: clients
+ * connect directly (no reverse proxy sits in front of this server), so the
+ * header is caller-controlled and would let one client dodge its rate limit.
+ */
 function getClientIp(req: Request): string {
-  const forwardedFor = req.header('x-forwarded-for');
-  if (forwardedFor) {
-    return forwardedFor.split(',', 1)[0]?.trim() || 'unknown';
-  }
-
-  return req.ip || req.socket.remoteAddress || 'unknown';
+  return req.socket.remoteAddress || 'unknown';
 }
 
 function jsonRpcError(code: number, message: string): Record<string, unknown> {
