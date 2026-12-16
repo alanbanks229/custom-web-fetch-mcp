@@ -20,7 +20,8 @@
     "search:engines": "bash scripts/search.sh engines",
     "search:update": "bash scripts/search.sh update",
     "search:rollback": "bash scripts/search.sh rollback",
-    "test:live": "node --test --import tsx live/searxng.live.ts"
+    "test:live": "node --test --import tsx live/searxng.live.ts",
+    "search:usage": "node --no-warnings --import tsx src/cli/search-usage.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

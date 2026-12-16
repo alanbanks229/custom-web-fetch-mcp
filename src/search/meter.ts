@@ -279,6 +279,13 @@ export function createMeter(options: MeterOptions): Meter {
 
     try {
       if (!options.ledger.verification(provider)) return { usable: false, reason: 'unverified' };
+
+      const block = options.ledger.activeBlock(provider, {
+        keyFingerprint: keyFingerprint(options.keys[provider] as string),
+        pricingVerifiedOn: pricing.verifiedOn
+      });
+      if (block) return { usable: false, reason: block.reason };
+
       if (provider === 'tavily') {
         const report = options.ledger.latestReport('tavily');
         const fresh = report !== undefined && now() - report.fetchedAt <= PAYGO_CONFIRMATION_MAX_AGE_MS;
@@ -286,12 +293,6 @@ export function createMeter(options: MeterOptions): Meter {
           return { usable: false, reason: 'paygo_unconfirmed' };
         }
       }
-
-      const block = options.ledger.activeBlock(provider, {
-        keyFingerprint: keyFingerprint(options.keys[provider] as string),
-        pricingVerifiedOn: pricing.verifiedOn
-      });
-      if (block) return { usable: false, reason: block.reason };
 
       if ((cooldowns.get(provider) ?? 0) > now()) return { usable: false, reason: 'rate_limited' };
 
