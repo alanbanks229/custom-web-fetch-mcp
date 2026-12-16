@@ -15,7 +15,7 @@ import { createResourceReadService } from './services/resource-read.js';
 import type { LocatedResource, ResourceStore } from './services/resource-store.js';
 import { assertResourceId, createResourceStore } from './services/resource-store.js';
 import type { WebFetchService } from './services/web-fetch.js';
-import { createSearchServices, type SearchServices } from './search/web-search.js';
+import { createSearchServices, searchHealth, type SearchServices } from './search/web-search.js';
 import { createWebFetchService } from './services/web-fetch.js';
 import type { Logger } from './utils/logger.js';
 import { createLogger } from './utils/logger.js';
@@ -46,8 +46,8 @@ export function createApp(config: AppConfig, dependencies: AppDependencies = {})
   const resourceStore = dependencies.resourceStore ?? createAppResourceStore(config);
   const download = dependencies.download ?? createDownloadService(config, logger, resourceStore);
   const resourceRead = createResourceReadService(config, logger, resourceStore);
-  const search: SearchServices =
-    dependencies.search ?? (config.search?.enabled ? createSearchServices(config, logger) : { enabled: false });
+  // When search is disabled this constructs nothing and only carries the reason.
+  const search: SearchServices = dependencies.search ?? createSearchServices(config, logger);
   const rateLimiter = new RateLimiter(config.rateLimitWindowMs, config.rateLimitMax);
   // Separate bucket: MCP polling while a transfer runs must not 429 the
   // client's curl, and vice versa.
@@ -81,6 +81,18 @@ export function createApp(config: AppConfig, dependencies: AppDependencies = {})
       name: config.serverName,
       version: config.serverVersion
     });
+  });
+
+  // Search status for the operator. Protected like /mcp; /health itself stays unchanged.
+  app.get('/health/search', (req, res, next) => enforceApiKey(req, res, next, config.apiKey));
+  app.get('/health/search', (req, res, next) => enforceRateLimit(req, res, next, rateLimiter));
+  app.get('/health/search', async (_req, res) => {
+    try {
+      res.json(await searchHealth(search, config));
+    } catch (error) {
+      logger.warn('Search health check failed', { message: error instanceof Error ? error.message : String(error) });
+      res.json({ enabled: search.enabled, state: 'unknown', reason: 'health_check_failed' });
+    }
   });
 
   app.post('/mcp', (req, res, next) => enforceApiKey(req, res, next, config.apiKey));

@@ -481,6 +481,35 @@ export function readinessAvailability(readiness: Readiness): Availability {
   };
 }
 
+/** Body of GET /health/search (02 — Observability). Never contains a URL, path or secret. */
+export async function searchHealth(search: SearchServices, config: AppConfig): Promise<Record<string, unknown>> {
+  if (!search.enabled || !search.readiness) {
+    return { enabled: false, state: 'disabled', reason: search.disabledReason ?? null };
+  }
+
+  const state = await search.readiness.refreshIfStale();
+  const current = search.readiness.current();
+  let provider: Record<string, unknown> | undefined;
+  if (state.kind === 'ready' && search.provider) {
+    try {
+      const info = await search.provider.describe(AbortSignal.timeout(2_000));
+      provider = { name: search.provider.name, ...(info.version ? { version: info.version } : {}), engines: info.engines.length };
+    } catch {
+      provider = undefined;
+    }
+  }
+
+  return {
+    enabled: true,
+    state: state.kind,
+    reason: 'reason' in state ? state.reason : null,
+    lastProbeAt: current.checkedAt !== undefined ? new Date(current.checkedAt).toISOString() : null,
+    ...(provider ? { provider } : {}),
+    reranker: { configured: config.search?.enabled ? config.search.reranker : 'lexical' },
+    rssMb: Math.round(process.memoryUsage().rss / (1024 * 1024))
+  };
+}
+
 /** The search bundle built once per process (02 — orchestrator). */
 export interface SearchServices {
   readonly enabled: boolean;

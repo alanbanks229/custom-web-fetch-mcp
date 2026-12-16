@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 
 import { createApp, createAppResourceStore } from './app.js';
 import { loadConfig } from './config.js';
+import { createSearchServices } from './search/web-search.js';
 import { createLogger } from './utils/logger.js';
 
 async function main(): Promise<void> {
@@ -20,7 +21,8 @@ async function main(): Promise<void> {
     });
   }
 
-  const app = createApp(config, { logger, resourceStore });
+  const search = createSearchServices(config, logger);
+  const app = createApp(config, { logger, resourceStore, search });
   const server = createServer(app);
 
   server.listen(config.port, config.host, () => {
@@ -29,6 +31,26 @@ async function main(): Promise<void> {
       port: config.port,
       version: config.serverVersion
     });
+
+    // One log line about web search. Startup never waits for or fails on the probe.
+    if (!search.enabled) {
+      if (search.disabledReason) {
+        logger.error('Web search disabled', { reason: search.disabledReason });
+      } else {
+        logger.info('Web search disabled');
+      }
+    } else if (search.readiness) {
+      void search.readiness
+        .refreshIfStale()
+        .then((state) => {
+          if (state.kind === 'ready') {
+            logger.info('Web search ready', { provider: 'searxng' });
+          } else {
+            logger.warn('Web search not ready', { state: state.kind, reason: 'reason' in state ? state.reason : undefined });
+          }
+        })
+        .catch(() => undefined);
+    }
   });
 
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
