@@ -1,0 +1,13 @@
+{
+  "_fixture_note": "Synthetic, hand-written from the documented Tavily /search response schema. Not a recorded live response.",
+  "query": "synthetic query",
+  "answer": "",
+  "images": [],
+  "results": [
+    { "title": "Example HTTP client docs", "url": "https://example.com/http-client", "content": "The client sends requests and returns responses.", "score": 0.91, "id": "t1" },
+    { "title": "News item", "url": "https://news.example.org/item", "content": "Synthetic news content.", "score": 0.5, "published_date": "Mon, 14 Dec 2026 09:00:00 GMT" }
+  ],
+  "response_time": 0.8,
+  "usage": { "credits": 1 },
+  "request_id": "synthetic-tavily-0001"
+}

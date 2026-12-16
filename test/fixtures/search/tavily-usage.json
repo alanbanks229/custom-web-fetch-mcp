@@ -1,0 +1,6 @@
+{
+  "_fixture_note": "Synthetic, hand-written from the documented Tavily /usage response schema. Not a recorded live response.",
+  "key": { "usage": 12, "limit": 900, "search_usage": 12, "extract_usage": 0, "crawl_usage": 0, "map_usage": 0, "research_usage": 0 },
+  "account": { "current_plan": "Researcher", "plan_usage": 15, "plan_limit": 1000, "paygo_usage": 0, "paygo_limit": 0,
+               "search_usage": 15, "extract_usage": 0, "crawl_usage": 0, "map_usage": 0, "research_usage": 0 }
+}
