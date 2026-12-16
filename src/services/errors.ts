@@ -9,7 +9,8 @@ export type WebFetchErrorType =
   | 'SELECTOR_NOT_FOUND'
   | 'PARSE_ERROR'
   | 'POINTER_NOT_FOUND'
-  | 'RESOURCE_NOT_FOUND';
+  | 'RESOURCE_NOT_FOUND'
+  | 'ABORTED';
 
 export interface WebFetchErrorOptions {
   readonly statusCode?: number;

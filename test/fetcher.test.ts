@@ -156,3 +156,137 @@ test('convertToMarkdown pretty-prints JSON when parseable', () => {
   assert.match(converted.markdown, /"ok": true/);
   assert.match(converted.markdown, /\n  "items": \[/);
 });
+
+test('fetchUrl: an external abort during a slow body throws ABORTED promptly and closes the socket', async () => {
+  let socketClosed = false;
+  const { server, baseUrl } = await startHttpServer((req, res) => {
+    req.socket.on('close', () => {
+      socketClosed = true;
+    });
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.write('first chunk ');
+    // Never finishes on its own.
+  });
+
+  try {
+    const controller = new AbortController();
+    const started = Date.now();
+    setTimeout(() => controller.abort(), 100);
+    await assert.rejects(
+      () =>
+        fetchUrl(baseUrl, {
+          timeoutMs: 10_000,
+          maxBytes: 64_000,
+          maxRedirects: 0,
+          userAgent: 'test-agent',
+          allowPrivateHosts: true,
+          signal: controller.signal
+        }),
+      (error) => error instanceof WebFetchError && error.type === 'ABORTED'
+    );
+    assert.ok(Date.now() - started < 300, 'abort should be observed within 200 ms of the signal');
+    for (let i = 0; i < 50 && !socketClosed; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(socketClosed, true, 'fixture server should see the socket close');
+  } finally {
+    server.closeAllConnections();
+    await stopHttpServer(server);
+  }
+});
+
+test('fetchUrl: a signal aborted before the first hop throws ABORTED without a request', async () => {
+  let requests = 0;
+  const { server, baseUrl } = await startHttpServer((_req, res) => {
+    requests += 1;
+    res.writeHead(200, { 'Content-Type': 'text/plain' }).end('hello');
+  });
+
+  try {
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(
+      () =>
+        fetchUrl(baseUrl, {
+          timeoutMs: 5_000,
+          maxBytes: 64_000,
+          maxRedirects: 0,
+          userAgent: 'test-agent',
+          allowPrivateHosts: true,
+          signal: controller.signal
+        }),
+      (error) => error instanceof WebFetchError && error.type === 'ABORTED'
+    );
+    assert.equal(requests, 0);
+  } finally {
+    await stopHttpServer(server);
+  }
+});
+
+test('fetchUrl: a timeout with a caller signal still throws TIMEOUT', async () => {
+  const { server, baseUrl } = await startHttpServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.write('slow');
+  });
+
+  try {
+    await assert.rejects(
+      () =>
+        fetchUrl(baseUrl, {
+          timeoutMs: 150,
+          maxBytes: 64_000,
+          maxRedirects: 0,
+          userAgent: 'test-agent',
+          allowPrivateHosts: true,
+          signal: new AbortController().signal
+        }),
+      (error) => error instanceof WebFetchError && error.type === 'TIMEOUT'
+    );
+  } finally {
+    server.closeAllConnections();
+    await stopHttpServer(server);
+  }
+});
+
+test('fetchUrl: unread bodies of redirects and a 404 are released, not left hanging', async () => {
+  // Each response carries a body far larger than socket buffers. If the client left it unread,
+  // the server's write could never complete. Keep-alive pooling means idle sockets may stay open,
+  // so the check is that every response finishes or is closed, not that the connection count is zero.
+  const bigBody = 'x'.repeat(4 * 1024 * 1024);
+  let settledResponses = 0;
+  const { server, baseUrl } = await startHttpServer((req, res) => {
+    res.on('close', () => {
+      settledResponses += 1;
+    });
+    if (req.url === '/a') {
+      res.writeHead(302, { Location: '/b', 'Content-Type': 'text/plain' }).end(bigBody);
+    } else if (req.url === '/b') {
+      res.writeHead(302, { Location: '/missing', 'Content-Type': 'text/plain' }).end(bigBody);
+    } else {
+      res.writeHead(404, { 'Content-Type': 'text/plain' }).end(bigBody);
+    }
+  });
+
+  try {
+    await assert.rejects(
+      () =>
+        fetchUrl(`${baseUrl}/a`, {
+          timeoutMs: 5_000,
+          maxBytes: 64_000,
+          maxRedirects: 3,
+          userAgent: 'test-agent',
+          allowPrivateHosts: true,
+          signal: new AbortController().signal
+        }),
+      (error) => error instanceof WebFetchError && error.type === 'HTTP_ERROR' && error.statusCode === 404
+    );
+
+    for (let i = 0; i < 100 && settledResponses < 3; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(settledResponses, 3, 'every unread response body should be released');
+  } finally {
+    server.closeAllConnections();
+    await stopHttpServer(server);
+  }
+});

@@ -20,6 +20,8 @@ export interface FetchUrlOptions {
   readonly fetchFn?: typeof fetch;
   /** Test seam: used for both the pre-request check and the connect-time guard. */
   readonly lookup?: LookupFunction;
+  /** Caller cancellation. When it aborts, the fetch stops and throws `ABORTED`. A timeout still throws `TIMEOUT`. */
+  readonly signal?: AbortSignal;
 }
 
 export interface FetchResult {
@@ -42,6 +44,7 @@ export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Prom
   let redirectCount = 0;
 
   while (true) {
+    throwIfCallerAborted(options.signal);
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) {
       throw new Error('Request timed out while fetching URL');
@@ -49,12 +52,13 @@ export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Prom
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), remainingMs);
+    const requestSignal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
 
     try {
       const response = await fetchFn(currentUrl, {
         method: 'GET',
         redirect: 'manual',
-        signal: controller.signal,
+        signal: requestSignal,
         headers: {
           'User-Agent': options.userAgent,
           Accept: 'text/html,application/xhtml+xml,text/markdown,text/plain,application/json,application/xml,text/xml;q=0.9,*/*;q=0.1'
@@ -123,6 +127,10 @@ export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Prom
         contentBytes
       };
     } catch (error) {
+      if (options.signal?.aborted) {
+        throw new WebFetchError('ABORTED', 'Request was cancelled', { cause: error });
+      }
+
       if (isAbortError(error)) {
         throw new WebFetchError('TIMEOUT', 'Request timed out while fetching URL');
       }
@@ -201,6 +209,12 @@ export function toRedirectUrl(location: string, currentUrl: URL): URL {
     }
 
     throw error;
+  }
+}
+
+function throwIfCallerAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) {
+    throw new WebFetchError('ABORTED', 'Request was cancelled');
   }
 }
 
