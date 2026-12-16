@@ -1,0 +1,19 @@
+/**
+ * The only server-written prose in a web_search result. Fixed templates; arguments are numbers or
+ * fixed identifiers produced by this server, never text from the web or from a provider.
+ */
+export const NOTES = {
+  budgetClampedToServerMax: (max: number) => `tokenBudget was reduced to the server maximum of ${max}.`,
+  budgetClampedToContextWindow: () => 'tokenBudget was reduced to 25% of contextWindow.',
+  envelopeShortened: () => 'Echoed request fields were shortened to fit the budget.',
+  pageReadingUnavailable: () => 'Page reading is not available in this build; returning links only.',
+  fewResults: () => 'Few results. Consider alternateQueries with different wording.',
+  noResultsGenuine: () => 'No results from any search engine for this query.',
+  noResultsEnginesFailed: (count: number) =>
+    `No results. ${count} search engine${count === 1 ? '' : 's'} did not respond, so this may not mean nothing exists. Try alternateQueries or retry later.`,
+  alternateFailed: () => 'An alternate query failed; results come from the other queries.',
+  primaryFailed: () => 'The primary query failed; results come from the alternate queries.',
+  freshnessNotFiltered: () => 'Results were not filtered by date (not supported for this category).',
+  alternatesNotSentToMetered: () => 'Alternate queries are not sent to credit-metered providers; only the primary query was used.',
+  meteredFallback: () => 'The preferred search provider was unavailable or returned too little; another provider was used.'
+} as const;

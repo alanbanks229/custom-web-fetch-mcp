@@ -1,0 +1,524 @@
+import { randomUUID } from 'node:crypto';
+
+import type { AppConfig } from '../config.js';
+import { WebFetchError, type WebFetchErrorType } from '../services/errors.js';
+import type { Logger } from '../utils/logger.js';
+import { estimateTokens, resolveBudget, type SearchMode } from './budget.js';
+import { rankCandidates, type CandidatePolicy, type RankedCandidate } from './candidates.js';
+import type { EnabledSearchConfig } from './config.js';
+import type { ProviderDiagnosticsOutput, WebSearchInput, WebSearchResult, WebSearchSource } from './contract.js';
+import { cut } from './http.js';
+import { NOTES } from './notes.js';
+import { checkOutboundQuery, OUTBOUND_REFUSAL_MESSAGE } from './privacy.js';
+import { normaliseDomains, planQueries, withSiteFilter } from './query.js';
+import { createReadiness, type Readiness, type ReadinessState } from './readiness.js';
+import { createSearxngProvider } from './searxng-provider.js';
+import {
+  SearchProviderError,
+  type EngineFailureReason,
+  type SearchCandidate,
+  type SearchCategory,
+  type SearchProvider,
+  type SearchRequest
+} from './types.js';
+
+/**
+ * Orchestrator (docs/web-search/02-architecture.md#orchestrator-srcsearchweb-searchts).
+ * Until M3-T4 every mode runs the discovery path: ranked links and snippets, no pages read.
+ */
+
+export const MODE_DEADLINE_MS: Readonly<Record<SearchMode, number>> = { discovery: 8_000, balanced: 15_000, deep: 20_000 };
+const MAX_UNRESPONSIVE_LISTED = 8;
+const SOURCE_SNIPPET_CHARS = 300;
+const PROVIDER_REQUESTS_IN_FLIGHT = 2;
+const DEFAULT_MAX_RESULTS = 10;
+const ENVELOPE_SHARE = 0.4;
+const ENGINE_NAME_CHARS = 32;
+
+export type WebSearchService = (
+  input: WebSearchInput,
+  context: { signal: AbortSignal; clientIp: string }
+) => Promise<WebSearchResult>;
+
+/** A typed tool error: rendered as `{ ok: false, error: { type, message, retryable, details } }`. */
+export class SearchToolError extends WebFetchError {
+  constructor(
+    type: WebFetchErrorType,
+    message: string,
+    readonly retryable: boolean,
+    readonly info: Readonly<Record<string, string>> = {}
+  ) {
+    super(type, message);
+    this.name = 'SearchToolError';
+  }
+
+  toJSON(): { ok: false; error: { type: string; message: string; retryable: boolean; details?: Record<string, string> } } {
+    return {
+      ok: false,
+      error: {
+        type: this.type,
+        message: this.message,
+        retryable: this.retryable,
+        ...(Object.keys(this.info).length ? { details: { ...this.info } } : {})
+      }
+    };
+  }
+}
+
+/** What one search needs from the provider stage. */
+export interface SearchPlan {
+  readonly queries: readonly string[]; // normalised; index 0 = primary
+  readonly category: SearchCategory;
+  readonly language?: string;
+  readonly freshness?: SearchRequest['freshness'];
+  readonly includeDomains: readonly string[];
+  readonly excludeDomains: readonly string[];
+}
+
+export interface ProviderRun {
+  readonly responses: SearchCandidate[][]; // per query index
+  readonly unresponsive: { engine: string; reason: EngineFailureReason }[];
+  readonly timeRangeApplied: boolean;
+  readonly queriesSent: readonly string[];
+  readonly notes: readonly string[];
+  readonly provider?: ProviderDiagnosticsOutput;
+}
+
+export type SearchExecutor = (
+  plan: SearchPlan,
+  context: { signal: AbortSignal; deadline: number; clientIp: string; toolCallId: string }
+) => Promise<ProviderRun>;
+
+export interface Availability {
+  /** Whether a search could run now. Network-free apart from the cached local SearXNG probe. */
+  check(options: { forceProbe: boolean }): Promise<{ available: boolean; state: string; reason?: string }>;
+}
+
+export interface WebSearchServiceDeps {
+  readonly config: EnabledSearchConfig;
+  readonly executor: SearchExecutor;
+  readonly availability: Availability;
+  readonly logger: Logger;
+  readonly now?: () => number;
+  readonly candidatePolicy?: CandidatePolicy;
+  readonly outboundSecrets?: readonly string[];
+}
+
+export function createWebSearchService(deps: WebSearchServiceDeps): WebSearchService {
+  const now = deps.now ?? Date.now;
+
+  return async (input, context) => {
+    const started = now();
+    const toolCallId = randomUUID();
+    const mode = input.mode;
+    const includeDomains = normaliseDomains(input.includeDomains);
+    const excludeDomains = normaliseDomains(input.excludeDomains);
+
+    const conflict = includeDomains.find((domain) => excludeDomains.includes(domain));
+    if (conflict) {
+      throw new SearchToolError('PARSE_ERROR', `Hostname ${conflict} is in both includeDomains and excludeDomains.`, false);
+    }
+
+    const alternateLimit = mode === 'deep' ? 3 : 2;
+    const planned = planQueries(input, alternateLimit);
+    if (!planned.queries[0]) {
+      throw new SearchToolError('PARSE_ERROR', 'The query is empty after normalisation.', false);
+    }
+
+    for (const query of planned.queries) {
+      if (!checkOutboundQuery(query, deps.outboundSecrets ?? []).ok) {
+        throw new SearchToolError('PARSE_ERROR', OUTBOUND_REFUSAL_MESSAGE, false);
+      }
+    }
+
+    const ignoredOptions: string[] = [];
+    if (mode === 'discovery' && input.maxPages !== undefined) ignoredOptions.push('maxPages');
+    if (planned.ignoredAlternates > 0) ignoredOptions.push('alternateQueries');
+
+    const budget = resolveBudget(input, mode, deps.config.maxTokenBudget);
+    const deadlineMs = Math.min(MODE_DEADLINE_MS[mode], deps.config.deadlineMs);
+    const deadline = started + deadlineMs;
+    const timeout = AbortSignal.timeout(deadlineMs);
+    const signal = AbortSignal.any([context.signal, timeout]);
+
+    const availability = await deps.availability.check({ forceProbe: true });
+    if (!availability.available) {
+      throw unavailableError(availability.state, availability.reason);
+    }
+
+    const plan: SearchPlan = {
+      queries: planned.queries,
+      category: input.category,
+      language: input.language,
+      freshness: input.freshness,
+      includeDomains,
+      excludeDomains
+    };
+
+    let run: ProviderRun;
+    try {
+      run = await deps.executor(plan, { signal, deadline, clientIp: context.clientIp, toolCallId });
+    } catch (error) {
+      if (context.signal.aborted) {
+        throw error;
+      }
+
+      if (timeout.aborted && !(error instanceof SearchToolError)) {
+        throw new SearchToolError('TIMEOUT', 'The search deadline passed before any result was available.', true);
+      }
+
+      throw error;
+    }
+
+    const { ranked, counts } = rankCandidates(run.responses, {
+      includeDomains,
+      excludeDomains,
+      policy: deps.candidatePolicy
+    });
+
+    const notes = [...budget.notes, ...run.notes];
+    if (mode !== 'discovery') notes.push(NOTES.pageReadingUnavailable());
+    if (input.freshness && !run.timeRangeApplied) notes.push(NOTES.freshnessNotFiltered());
+    if (ranked.length === 0) {
+      notes.push(run.unresponsive.length > 0 ? NOTES.noResultsEnginesFailed(run.unresponsive.length) : NOTES.noResultsGenuine());
+    } else if (ranked.length < 3) {
+      notes.push(NOTES.fewResults());
+    }
+
+    const sentDiffers = run.queriesSent.length > 1 || run.queriesSent[0] !== input.query;
+    const base: WebSearchResult = {
+      ok: true,
+      query: input.query,
+      status: ranked.length === 0 ? 'no_results' : 'ok',
+      mode,
+      contentTrust: 'untrusted_web_content',
+      applied: {
+        ...(sentDiffers ? { queries: [...run.queriesSent] } : {}),
+        category: input.category,
+        ...(input.language ? { language: input.language } : {}),
+        ...(input.freshness ? { freshness: { requested: input.freshness, providerFilter: run.timeRangeApplied } } : {}),
+        ...(includeDomains.length ? { includeDomains } : {}),
+        ...(excludeDomains.length ? { excludeDomains } : {}),
+        ...(ignoredOptions.length ? { ignoredOptions } : {})
+      },
+      sources: [],
+      evidence: [],
+      diagnostics: {
+        ranking: 'none',
+        engines: {
+          unresponsive: run.unresponsive
+            .slice(0, MAX_UNRESPONSIVE_LISTED)
+            .map((entry) => ({ engine: cut(entry.engine, ENGINE_NAME_CHARS), reason: entry.reason }))
+        },
+        counts: { candidates: ranked.length, pagesAttempted: 0, pagesFetched: 0, passages: 0, sourcesWithEvidence: 0 },
+        ...(run.provider ? { provider: run.provider } : {}),
+        notes,
+        elapsedMs: Math.max(0, now() - started)
+      },
+      budget: { limit: budget.limit, estimated: 0, basis: budget.basis, omittedPassages: 0 }
+    };
+
+    const result = packDiscovery(base, ranked, input.maxResults ?? DEFAULT_MAX_RESULTS, budget.limit);
+
+    deps.logger.info('Search completed', {
+      requestId: toolCallId,
+      mode,
+      status: result.status,
+      queryChars: input.query.length,
+      ...(deps.config.logQueries ? { query: input.query } : {}),
+      cache: 'miss',
+      provider: run.provider?.used ?? 'searxng',
+      counts: { received: counts.received, candidates: ranked.length, merged: counts.merged, sources: result.sources.length },
+      ms: { total: result.diagnostics.elapsedMs },
+      budget: { limit: result.budget.limit, estimated: result.budget.estimated },
+      enginesUnresponsive: result.diagnostics.engines.unresponsive
+    });
+
+    return result;
+  };
+}
+
+/** Steps 1, 4 and 5 of the packing procedure (05) for discovery output. */
+export function packDiscovery(
+  base: WebSearchResult,
+  ranked: readonly RankedCandidate[],
+  maxResults: number,
+  limit: number
+): WebSearchResult {
+  const result: WebSearchResult = structuredClone(base);
+  shrinkEnvelope(result, limit);
+
+  const sources = ranked.slice(0, maxResults).map((candidate, index) => toSource(candidate, index));
+  for (const source of sources) {
+    result.sources.push(source);
+    if (measure(result) > limit) {
+      result.sources.pop();
+      break;
+    }
+  }
+
+  // Like the passage rule of step 3: a caller with a tiny budget still gets one link. If not even the
+  // first source fits, list it without its snippet, then with a shortened title.
+  if (result.sources.length === 0 && sources.length > 0) {
+    const { snippet: _snippet, ...bare } = sources[0];
+    result.sources.push(bare);
+    if (measure(result) > limit) {
+      result.sources[0] = { ...bare, title: cut(bare.title, 80) };
+    }
+  }
+
+  // Step 5: fill `estimated` (measured with the field holding `limit`), assert, drop the last source if needed.
+  while (true) {
+    result.budget.estimated = limit;
+    const estimated = measure(result);
+    result.budget.estimated = estimated;
+    if (measure(result) <= limit || result.sources.length === 0) {
+      break;
+    }
+
+    result.sources.pop();
+  }
+
+  return result;
+}
+
+function measure(result: WebSearchResult): number {
+  return estimateTokens(JSON.stringify(result));
+}
+
+function shrinkEnvelope(result: WebSearchResult, limit: number): void {
+  const fits = () => measure(result) <= ENVELOPE_SHARE * limit;
+  if (fits()) {
+    return;
+  }
+
+  const steps: Array<() => void> = [
+    () => delete result.applied.excludeDomains,
+    () => delete result.applied.includeDomains,
+    () => delete result.applied.queries,
+    () => {
+      result.diagnostics.engines.unresponsive = result.diagnostics.engines.unresponsive.slice(0, 3);
+    },
+    () => {
+      result.diagnostics.notes = result.diagnostics.notes.slice(0, 3);
+    },
+    () => {
+      if (result.query.length > 120) result.query = `${result.query.slice(0, 120)}…`;
+    },
+    // Beyond the plan's list, so that the envelope stays small for any valid input:
+    () => {
+      result.diagnostics.engines.unresponsive = result.diagnostics.engines.unresponsive.slice(0, 1);
+    },
+    () => {
+      result.diagnostics.notes = result.diagnostics.notes.slice(0, 2);
+    },
+    () => {
+      if (result.query.length > 61) result.query = `${result.query.slice(0, 60)}…`;
+    }
+  ];
+
+  for (const step of steps) {
+    step();
+    if (fits()) break;
+  }
+
+  result.diagnostics.notes.push(NOTES.envelopeShortened());
+}
+
+function toSource(candidate: RankedCandidate, index: number): WebSearchSource {
+  const snippet = cut(candidate.snippet || candidate.excerpts?.[0] || '', SOURCE_SNIPPET_CHARS);
+  return {
+    id: `S${index + 1}`,
+    title: candidate.title,
+    url: candidate.url,
+    retrieval: 'snippet_only',
+    ...(candidate.fetchable ? {} : { failure: 'unsupported_type' }),
+    ...(snippet ? { snippet } : {}),
+    ...(candidate.publishedAt ? { publishedAt: candidate.publishedAt, publishedSource: 'search_engine' as const } : {}),
+    engines: [...candidate.engines]
+  };
+}
+
+export function unavailableError(state: string, reason?: string): SearchToolError {
+  const message =
+    reason === 'budget_exhausted'
+      ? 'Search is not available: every search route is out of its allowance.'
+      : `Search backend is not available (${reason ?? state}).`;
+  return new SearchToolError('SEARCH_UNAVAILABLE', message, true, { state, ...(reason ? { reason } : {}) });
+}
+
+/** Maps a SearXNG failure that ended a search (05 — Errors and retries) and updates readiness. */
+export function searxngFailureToToolError(error: SearchProviderError, readiness: Readiness): SearchToolError {
+  switch (error.kind) {
+    case 'unreachable':
+      readiness.markUnavailable('unreachable');
+      return unavailableError('unavailable', 'unreachable');
+    case 'timeout':
+      return new SearchToolError('SEARCH_PROVIDER_ERROR', 'Search backend did not answer in time.', true, { kind: 'timeout' });
+    case 'json_disabled':
+      readiness.markMisconfigured('json_disabled');
+      return new SearchToolError('SEARCH_PROVIDER_ERROR', 'Search backend rejected the request: JSON output is not enabled.', false, {
+        kind: 'json_disabled'
+      });
+    case 'rate_limited':
+      return new SearchToolError(
+        'SEARCH_PROVIDER_ERROR',
+        'Search backend refused the request as rate limited; its limiter must be off.',
+        false,
+        { kind: 'rate_limited' }
+      );
+    case 'bad_request':
+      return new SearchToolError('SEARCH_PROVIDER_ERROR', 'Search backend rejected the request as invalid.', false, { kind: 'bad_request' });
+    case 'server_error':
+      return new SearchToolError('SEARCH_PROVIDER_ERROR', 'Search backend failed with a server error.', true, { kind: 'server_error' });
+    case 'privacy_refused':
+      return new SearchToolError('PARSE_ERROR', OUTBOUND_REFUSAL_MESSAGE, false);
+    default:
+      return new SearchToolError('SEARCH_PROVIDER_ERROR', 'Search backend returned an unusable response.', false, { kind: error.kind });
+  }
+}
+
+/** Runs `tasks` with at most `limit` in flight, preserving order. */
+export async function settleWithLimit<T>(tasks: ReadonlyArray<() => Promise<T>>, limit: number): Promise<PromiseSettledResult<T>[]> {
+  const results: PromiseSettledResult<T>[] = new Array(tasks.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, tasks.length) }, async () => {
+    while (next < tasks.length) {
+      const index = next;
+      next += 1;
+      try {
+        results[index] = { status: 'fulfilled', value: await tasks[index]() };
+      } catch (reason) {
+        results[index] = { status: 'rejected', reason };
+      }
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+/** SearXNG route: one request per query, at most two in flight (05 — Provider search). */
+export function createSearxngExecutor(provider: SearchProvider, readiness: Readiness): SearchExecutor {
+  return async (plan, context) => {
+    const requests: SearchRequest[] = plan.queries.map((query, queryIndex) => ({
+      query: withSiteFilter(query, plan.includeDomains, plan.category),
+      category: plan.category,
+      ...(plan.language ? { language: plan.language } : {}),
+      ...(plan.freshness ? { freshness: plan.freshness } : {}),
+      queryIndex
+    }));
+
+    const settled = await settleWithLimit(
+      requests.map((request) => () => provider.search(request, { signal: context.signal, deadline: context.deadline })),
+      PROVIDER_REQUESTS_IN_FLIGHT
+    );
+
+    if (context.signal.aborted) {
+      throw context.signal.reason ?? new Error('aborted');
+    }
+
+    const succeeded = settled.filter((s) => s.status === 'fulfilled');
+    if (succeeded.length === 0) {
+      const primary = (settled[0] as PromiseRejectedResult).reason;
+      if (primary instanceof SearchProviderError) {
+        throw searxngFailureToToolError(primary, readiness);
+      }
+
+      throw primary;
+    }
+
+    readiness.markReady();
+    const notes: string[] = [];
+    if (settled[0].status === 'rejected') notes.push(NOTES.primaryFailed());
+    else if (settled.some((s) => s.status === 'rejected')) notes.push(NOTES.alternateFailed());
+
+    const responses: SearchCandidate[][] = settled.map((s) => (s.status === 'fulfilled' ? [...s.value.candidates] : []));
+    const unresponsive = new Map<string, EngineFailureReason>();
+    let timeRangeApplied = false;
+    for (const s of settled) {
+      if (s.status !== 'fulfilled') continue;
+      timeRangeApplied ||= s.value.diagnostics.timeRangeApplied;
+      for (const entry of s.value.diagnostics.enginesUnresponsive) {
+        if (!unresponsive.has(entry.engine)) unresponsive.set(entry.engine, entry.reason);
+      }
+    }
+
+    return {
+      responses,
+      unresponsive: [...unresponsive].map(([engine, reason]) => ({ engine, reason })),
+      timeRangeApplied,
+      queriesSent: requests.map((r) => r.query),
+      notes
+    };
+  };
+}
+
+export function readinessAvailability(readiness: Readiness): Availability {
+  return {
+    async check({ forceProbe }) {
+      const state: ReadinessState = forceProbe ? await readiness.ensureReady() : await readiness.refreshIfStale();
+      return state.kind === 'ready'
+        ? { available: true, state: 'ready' }
+        : { available: false, state: state.kind, ...('reason' in state ? { reason: state.reason } : {}) };
+    }
+  };
+}
+
+/** The search bundle built once per process (02 — orchestrator). */
+export interface SearchServices {
+  readonly enabled: boolean;
+  readonly disabledReason?: string;
+  readonly readiness?: Readiness;
+  readonly provider?: SearchProvider;
+  readonly webSearch?: WebSearchService;
+  readonly availability?: Availability;
+}
+
+export interface SearchServiceOverrides {
+  readonly provider?: SearchProvider;
+  readonly fetchFn?: typeof fetch;
+  readonly now?: () => number;
+  readonly candidatePolicy?: CandidatePolicy;
+}
+
+export function createSearchServices(config: AppConfig, logger: Logger, overrides: SearchServiceOverrides = {}): SearchServices {
+  const search = config.search;
+  if (!search?.enabled) {
+    return { enabled: false, ...(search && 'reason' in search && search.reason ? { disabledReason: search.reason } : {}) };
+  }
+
+  const outboundSecrets = collectSecrets(config);
+  const provider =
+    overrides.provider ??
+    createSearxngProvider({
+      baseUrl: search.baseUrl,
+      userAgent: `web-fetch-mcp/${config.serverVersion}`,
+      fetchFn: overrides.fetchFn,
+      now: overrides.now,
+      outboundSecrets
+    });
+  const readiness = createReadiness({ provider, logger, now: overrides.now });
+  const availability = readinessAvailability(readiness);
+  const webSearch = createWebSearchService({
+    config: search,
+    executor: createSearxngExecutor(provider, readiness),
+    availability,
+    logger,
+    now: overrides.now,
+    candidatePolicy: overrides.candidatePolicy,
+    outboundSecrets
+  });
+
+  return { enabled: true, readiness, provider, webSearch, availability };
+}
+
+/** Every configured secret value; used by the privacy guard so no key can leave in a query. */
+export function collectSecrets(config: AppConfig): string[] {
+  const values = [config.apiKey, config.hfToken];
+  if (config.search?.enabled) {
+    for (const provider of Object.values(config.search.metered)) values.push(provider.apiKey);
+    values.push(config.search.braveAdminApiKey);
+  }
+
+  return values.filter((value): value is string => typeof value === 'string' && value.length >= 8);
+}
