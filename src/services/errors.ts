@@ -10,7 +10,11 @@ export type WebFetchErrorType =
   | 'PARSE_ERROR'
   | 'POINTER_NOT_FOUND'
   | 'RESOURCE_NOT_FOUND'
-  | 'ABORTED';
+  | 'ABORTED'
+  | 'SEARCH_UNAVAILABLE'
+  | 'SEARCH_PROVIDER_ERROR'
+  | 'SEARCH_BUSY'
+  | 'SEARCH_RATE_LIMITED';
 
 export interface WebFetchErrorOptions {
   readonly statusCode?: number;

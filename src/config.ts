@@ -2,6 +2,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
+import { loadSearchConfig, type SearchConfig } from './search/config.js';
 import type { LogLevel } from './utils/logger.js';
 
 export interface AppConfig {
@@ -26,6 +27,8 @@ export interface AppConfig {
   readonly allowedHosts: readonly string[];
   readonly serverName: string;
   readonly serverVersion: string;
+  /** Optional web search. `undefined` means disabled (tests build AppConfig objects without it). */
+  readonly search?: SearchConfig;
 }
 
 const DEFAULT_SERVER_NAME = 'web-fetch-mcp';
@@ -57,7 +60,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     corsOrigins: splitList(env.CORS_ORIGIN),
     allowedHosts: splitList(env.ALLOWED_HOSTS),
     serverName: DEFAULT_SERVER_NAME,
-    serverVersion: env.npm_package_version?.trim() || DEFAULT_SERVER_VERSION
+    serverVersion: env.npm_package_version?.trim() || DEFAULT_SERVER_VERSION,
+    search: loadSearchConfig(env)
   };
 
   if (config.defaultOutputChars === 0) {
