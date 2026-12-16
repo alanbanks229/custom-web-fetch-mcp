@@ -151,7 +151,9 @@ export function validateSpec(spec: MeteredSpec): CostParameters {
     throw new MeteredProviderError(spec.provider, 'invalid_spec', reason);
   };
 
-  if (typeof spec.query !== 'string' || !spec.query.trim() || spec.query.length > 400) invalid('query');
+  // Brave accepts up to 600 characters (the query plus any site: terms); the others get the raw query (≤ 400).
+  const maxQuery = spec.provider === 'brave' ? 600 : 400;
+  if (typeof spec.query !== 'string' || !spec.query.trim() || spec.query.length > maxQuery) invalid('query');
   const domainsOk = (list?: readonly string[]) => list === undefined || (list.length <= 10 && list.every((d) => HOSTNAME.test(d)));
 
   switch (spec.provider) {

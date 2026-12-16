@@ -62,6 +62,16 @@ export interface ProviderDiagnostics {
 export interface SearchProviderResponse {
   readonly candidates: readonly SearchCandidate[];
   readonly diagnostics: ProviderDiagnostics;
+  /** Metered providers only: what this request cost against the local allowance (estimated). */
+  readonly usage?: { readonly unit: 'usd' | 'credits'; readonly charged: number; readonly remaining: number };
+}
+
+export interface SearchCallOptions {
+  readonly signal: AbortSignal;
+  readonly deadline: number;
+  /** Metered providers: ledger attribution. */
+  readonly toolCallId?: string;
+  readonly clientKey?: string;
 }
 
 export type ProbeResult =
@@ -80,7 +90,7 @@ export interface ProviderInfo {
 
 export interface SearchProvider {
   readonly name: string;
-  search(request: SearchRequest, options: { signal: AbortSignal; deadline: number }): Promise<SearchProviderResponse>;
+  search(request: SearchRequest, options: SearchCallOptions): Promise<SearchProviderResponse>;
   probe(signal: AbortSignal): Promise<ProbeResult>;
   describe(signal: AbortSignal): Promise<ProviderInfo>;
 }

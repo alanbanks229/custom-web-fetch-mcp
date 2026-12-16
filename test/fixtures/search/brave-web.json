@@ -1,0 +1,14 @@
+{
+  "_fixture_note": "Synthetic, hand-written from the documented Brave Web Search response schema. Not a recorded live response.",
+  "type": "search",
+  "query": { "original": "synthetic query" },
+  "web": {
+    "type": "search",
+    "results": [
+      { "title": "Example Docs: Reading files", "url": "https://docs.example.com/files/read", "description": "How to read a file with the example API.", "page_age": "2026-11-02T10:00:00" },
+      { "title": "Example Blog", "url": "https://blog.example.org/post", "description": "A synthetic blog post about reading files." },
+      { "url": "https://example.net/no-title", "description": "Result without a title." },
+      { "title": "Missing URL is dropped" }
+    ]
+  }
+}

@@ -107,7 +107,10 @@ export function toIsoDate(value: unknown, now: number): string | undefined {
     return undefined;
   }
 
-  const parsed = Date.parse(value);
+  // A date-time without a zone (e.g. Brave's page_age) is read as UTC, never as this machine's local time.
+  const trimmed = value.trim();
+  const zoneless = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(trimmed);
+  const parsed = Date.parse(zoneless ? `${trimmed}Z` : trimmed);
   if (!Number.isFinite(parsed) || parsed > now + 24 * 60 * 60 * 1000) {
     return undefined;
   }
