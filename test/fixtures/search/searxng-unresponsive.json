@@ -1,0 +1,731 @@
+{
+  "query": "information retrieval",
+  "results": [
+    {
+      "title": "Domain-specific information retrieval",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": "2026-11-05T16:12:53",
+      "pubdate": "2026-11-05 16:12:53",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "arxiv"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        1
+      ],
+      "score": 1,
+      "category": "science",
+      "template": "paper.html",
+      "content": "Information Retrieval (IR) is much more than ad hoc web search: a large portion of the information seeking activities takes place in specific domains, often addressing work-related tasks. Examples are lawyers finding relevant prior cases for a legal case and academic researchers studying the background material for a paper. In Chapter 2 we outline the most common domain-specific tasks, datasets and applications. Domain-specific IR has a number of challenges that make set it apart from simple web search tasks: they often deal with long documents, long queries and long sessions with specific user needs. We discuss these in Chapter 3. We also address issues related to bias and fairness of models. In Chapter 4, we describe the models and methods developed for domain-specific tasks and data, addressing the specific challenges, including user aspects related to domain-specific IR tasks, dealing with queries, user models, and user interactions. We show that many of the methodological advances in domain-specific IR are transferable to other domains and even to open-domain web search. We conclude with the main takeaways and propose research directions for the near future.",
+      "url": "http://arxiv.org/abs/2611.08228v1",
+      "engine": "arxiv",
+      "parsed_url": [
+        "http",
+        "arxiv.org",
+        "/abs/2611.08228v1",
+        "",
+        "",
+        ""
+      ],
+      "date_of_publication": {
+        "datetime": "2026-11-05T16:12:53"
+      },
+      "comments": "Published in Foundations and Trends in Information Retrieval",
+      "tags": [
+        "cs.IR"
+      ],
+      "type": "",
+      "authors": [
+        "Suzan Verberne",
+        "Florina Piroi",
+        "Allan Hanbury"
+      ],
+      "editor": "",
+      "publisher": "",
+      "journal": "Foundations and Trends in Information Retrieval (2026) 20 (5): 381-495",
+      "volume": "",
+      "pages": "",
+      "number": "",
+      "doi": "10.1108/FTINR-09-2025-0088",
+      "issn": [],
+      "isbn": [],
+      "pdf_url": "https://arxiv.org/pdf/2611.08228v1",
+      "html_url": ""
+    },
+    {
+      "title": "BEIR: A Heterogenous Benchmark for Zero-shot Evaluation of Information Retrieval Models",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": "2021-04-17T00:00:00",
+      "pubdate": "2021-04-17 00:00:00",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "semantic scholar"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        1
+      ],
+      "score": 1,
+      "category": "science",
+      "template": "paper.html",
+      "content": "Existing neural information retrieval (IR) models have often been studied in homogeneous and narrow settings, which has considerably limited insights into their out-of-distribution (OOD) generalization capabilities. To address this, and to facilitate researchers to broadly evaluate the effectiveness of their models, we introduce Benchmarking-IR (BEIR), a robust and heterogeneous evaluation benchmark for information retrieval. We leverage a careful selection of 18 publicly available datasets from diverse text retrieval tasks and domains and evaluate 10 state-of-the-art retrieval systems including lexical, sparse, dense, late-interaction and re-ranking architectures on the BEIR benchmark. Our results show BM25 is a robust baseline and re-ranking and late-interaction-based models on average achieve the best zero-shot performances, however, at high computational costs. In contrast, dense and sparse-retrieval models are computationally more efficient but often underperform other approaches, highlighting the considerable room for improvement in their generalization capabilities. We hope this framework allows us to better evaluate and understand existing retrieval systems, and …",
+      "url": "https://arxiv.org/pdf/2104.08663.pdf",
+      "engine": "semantic scholar",
+      "parsed_url": [
+        "https",
+        "arxiv.org",
+        "/pdf/2104.08663.pdf",
+        "",
+        "",
+        ""
+      ],
+      "date_of_publication": {
+        "datetime": "2021-04-17T00:00:00"
+      },
+      "comments": "2444 citations from the year 2024 to 2026",
+      "tags": [
+        "Computer Science"
+      ],
+      "type": "",
+      "authors": [
+        "Nandan Thakur",
+        "Nils Reimers",
+        "Andreas Ruckl'e",
+        "Abhishek Srivastava",
+        "Iryna Gurevych"
+      ],
+      "editor": "",
+      "publisher": "",
+      "journal": "NeurIPS Datasets and Benchmarks",
+      "volume": "",
+      "pages": "",
+      "number": "",
+      "doi": "10.48550/arXiv.2104.08663",
+      "issn": [],
+      "isbn": [],
+      "pdf_url": "",
+      "html_url": ""
+    },
+    {
+      "title": "The Information Retrieval Series (Information Retrieval System Capabilities)",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "crossref"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        1
+      ],
+      "score": 1,
+      "category": "science",
+      "template": "paper.html",
+      "content": "",
+      "url": "https://oadoi.org/10.1007/978-0-585-32090-8_2",
+      "engine": "crossref",
+      "parsed_url": [
+        "https",
+        "oadoi.org",
+        "/10.1007/978-0-585-32090-8_2",
+        "",
+        "",
+        ""
+      ],
+      "date_of_publication": null,
+      "comments": "",
+      "tags": null,
+      "type": "book-chapter",
+      "authors": [],
+      "editor": "",
+      "publisher": "Springer US",
+      "journal": "",
+      "volume": "",
+      "pages": "25-45",
+      "number": "",
+      "doi": "10.1007/978-0-585-32090-8_2",
+      "issn": [],
+      "isbn": [
+        "9780792399261"
+      ],
+      "pdf_url": "",
+      "html_url": ""
+    },
+    {
+      "title": "Lightweight and Direct Document Relevance Optimization for Generative Information Retrieval",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": "2025-04-07T15:27:37",
+      "pubdate": "2025-04-07 15:27:37",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "arxiv"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        2
+      ],
+      "score": 0.5,
+      "category": "science",
+      "template": "paper.html",
+      "content": "Generative information retrieval (GenIR) is a promising neural retrieval paradigm that formulates document retrieval as a document identifier (docid) generation task, allowing for end-to-end optimization toward a unified global retrieval objective. However, existing GenIR models suffer from token-level misalignment, where models trained to predict the next token often fail to capture document-level relevance effectively. While reinforcement learning-based methods, such as reinforcement learning from relevance feedback (RLRF), aim to address this misalignment through reward modeling, they introduce significant complexity, requiring the optimization of an auxiliary reward function followed by reinforcement fine-tuning, which is computationally expensive and often unstable. To address these challenges, we propose direct document relevance optimization (DDRO), which aligns token-level docid generation with document-level relevance estimation through direct optimization via pairwise ranking, eliminating the need for explicit reward modeling and reinforcement learning. Experimental results on benchmark datasets, including MS MARCO document and Natural Questions, show that DDRO …",
+      "url": "http://arxiv.org/abs/2504.05181v2",
+      "engine": "arxiv",
+      "parsed_url": [
+        "http",
+        "arxiv.org",
+        "/abs/2504.05181v2",
+        "",
+        "",
+        ""
+      ],
+      "date_of_publication": {
+        "datetime": "2025-04-07T15:27:37"
+      },
+      "comments": "12 pages, 3 figures. SIGIR '25 Proceedings of the 48th International ACM SIGIR Conference on Research and Development in Information Retrieval July 13--18, 2025 Padua, Italy. Code and pretrained models available at: https://github.com/kidist-amde/ddro/",
+      "tags": [
+        "cs.IR",
+        "cs.AI",
+        "cs.DL",
+        "cs.LG"
+      ],
+      "type": "",
+      "authors": [
+        "Kidist Amde Mekonnen",
+        "Yubao Tang",
+        "Maarten de Rijke"
+      ],
+      "editor": "",
+      "publisher": "",
+      "journal": "Proceedings of the 48th International ACM SIGIR Conference on Research and Development in Information Retrieval (SIGIR '25), pages 1327-1338, 2025",
+      "volume": "",
+      "pages": "",
+      "number": "",
+      "doi": "10.1145/3726302.3730023",
+      "issn": [],
+      "isbn": [],
+      "pdf_url": "https://arxiv.org/pdf/2504.05181v2",
+      "html_url": ""
+    },
+    {
+      "title": "An Introduction to Information Retrieval",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "semantic scholar"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        2
+      ],
+      "score": 0.5,
+      "category": "science",
+      "template": "paper.html",
+      "content": "Information retrieval is a discipline that deals with the representation, storage, organization, and access to information items. The goal of information retrieval is to obtain information that might be useful or relevant to the user: library card cabinets are a “traditional” information retrieval system, and, in some sense, even searching for a visiting card in your pocket to find out a colleague’s contact details might be considered as an information retrieval task. In this chapter we introduce information retrieval as a scientific discipline, providing a formal characterization centered on the notion of relevance. We touch on some of its challenges and classic applications and then dedicate a section to its main evaluation criteria: precision and recall.",
+      "url": "https://oadoi.org/10.1007/978-3-642-39314-3_1",
+      "engine": "semantic scholar",
+      "parsed_url": [
+        "https",
+        "oadoi.org",
+        "/10.1007/978-3-642-39314-3_1",
+        "",
+        "",
+        ""
+      ],
+      "date_of_publication": null,
+      "comments": "14315 citations from the year 2024 to 2026",
+      "tags": [
+        "Computer Science"
+      ],
+      "type": "",
+      "authors": [
+        "S. Ceri",
+        "A. Bozzon",
+        "Marco Brambilla",
+        "Emanuele Della Valle",
+        "P. Fraternali",
+        "S. Quarteroni"
+      ],
+      "editor": "",
+      "publisher": "",
+      "journal": "",
+      "volume": "",
+      "pages": "",
+      "number": "",
+      "doi": "10.1007/978-3-642-39314-3_1",
+      "issn": [],
+      "isbn": [],
+      "pdf_url": "",
+      "html_url": ""
+    },
+    {
+      "title": "The Information Retrieval Series (Multimedia Information Retrieval)",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "crossref"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        2
+      ],
+      "score": 0.5,
+      "category": "science",
+      "template": "paper.html",
+      "content": "",
+      "url": "https://oadoi.org/10.1007/0-306-47031-4_10",
+      "engine": "crossref",
+      "parsed_url": [
+        "https",
+        "oadoi.org",
+        "/10.1007/0-306-47031-4_10",
+        "",
+        "",
+        ""
+      ],
+      "date_of_publication": null,
+      "comments": "",
+      "tags": null,
+      "type": "book-chapter",
+      "authors": [],
+      "editor": "",
+      "publisher": "Kluwer Academic Publishers",
+      "journal": "",
+      "volume": "",
+      "pages": "241-256",
+      "number": "",
+      "doi": "10.1007/0-306-47031-4_10",
+      "issn": [],
+      "isbn": [
+        "0792379241"
+      ],
+      "pdf_url": "",
+      "html_url": ""
+    },
+    {
+      "title": "Overcoming low-utility facets for complex answer retrieval",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": "2018-11-21T15:09:00",
+      "pubdate": "2018-11-21 15:09:00",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "arxiv"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        3
+      ],
+      "score": 0.3333333333333333,
+      "category": "science",
+      "template": "paper.html",
+      "content": "Many questions cannot be answered simply; their answers must include numerous nuanced details and additional context. Complex Answer Retrieval (CAR) is the retrieval of answers to such questions. In their simplest form, these questions are constructed from a topic entity (e.g., `cheese') and a facet (e.g., `health effects'). While topic matching has been thoroughly explored, we observe that some facets use general language that is unlikely to appear verbatim in answers. We call these low-utility facets. In this work, we present an approach to CAR that identifies and addresses low-utility facets. We propose two estimators of facet utility. These include exploiting the hierarchical structure of CAR queries and using facet frequency information from training data. To improve the retrieval performance on low-utility headings, we also include entity similarity scores using knowledge graph embeddings. We apply our approaches to a leading neural ranking technique, and evaluate using the TREC CAR dataset. We find that our approach perform significantly better than the unmodified neural ranker and other leading CAR techniques. We also provide a detailed analysis of our results, and verify …",
+      "url": "http://arxiv.org/abs/1811.08772v1",
+      "engine": "arxiv",
+      "parsed_url": [
+        "http",
+        "arxiv.org",
+        "/abs/1811.08772v1",
+        "",
+        "",
+        ""
+      ],
+      "date_of_publication": {
+        "datetime": "2018-11-21T15:09:00"
+      },
+      "comments": "This is a pre-print of an article published in Information Retrieval Journal. The final authenticated version (including additional experimental results, analysis, etc.) is available online at: https://doi.org/10.1007/s10791-018-9343-0",
+      "tags": [
+        "cs.IR"
+      ],
+      "type": "",
+      "authors": [
+        "Sean MacAvaney",
+        "Andrew Yates",
+        "Arman Cohan",
+        "Luca Soldaini",
+        "Kai Hui",
+        "Nazli Goharian",
+        "Ophir Frieder"
+      ],
+      "editor": "",
+      "publisher": "",
+      "journal": "Information Retrieval Journal 2018",
+      "volume": "",
+      "pages": "",
+      "number": "",
+      "doi": "10.1007/s10791-018-9343-0",
+      "issn": [],
+      "isbn": [],
+      "pdf_url": "https://arxiv.org/pdf/1811.08772v1",
+      "html_url": ""
+    },
+    {
+      "title": "Introduction to Modern Information Retrieval",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": "1983-09-01T00:00:00",
+      "pubdate": "1983-09-01 00:00:00",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "semantic scholar"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        3
+      ],
+      "score": 0.3333333333333333,
+      "category": "science",
+      "template": "paper.html",
+      "content": "Some people may be laughing when looking at you reading in your spare time. Some may be admired of you. And some may want be like you who have reading hobby. What about your own feel? Have you felt right? Reading is a need and a hobby at once. This condition is the on that will make you feel that you must read. If you know are looking for the book enPDFd introduction to modern information retrieval as the choice of reading, you can find here.",
+      "url": "https://static.aminer.org/pdf/PDF/000/002/027/introduction_to_modern_information_retrieval.pdf",
+      "engine": "semantic scholar",
+      "parsed_url": [
+        "https",
+        "static.aminer.org",
+        "/pdf/PDF/000/002/027/introduction_to_modern_information_retrieval.pdf",
+        "",
+        "",
+        ""
+      ],
+      "date_of_publication": {
+        "datetime": "1983-09-01T00:00:00"
+      },
+      "comments": "13323 citations from the year 2024 to 2026",
+      "tags": [
+        "Computer Science"
+      ],
+      "type": "",
+      "authors": [
+        "G. Salton",
+        "M. McGill"
+      ],
+      "editor": "",
+      "publisher": "",
+      "journal": "",
+      "volume": "",
+      "pages": "",
+      "number": "",
+      "doi": null,
+      "issn": [],
+      "isbn": [],
+      "pdf_url": "https://static.aminer.org/pdf/PDF/000/002/027/introduction_to_modern_information_retrieval.pdf",
+      "html_url": ""
+    },
+    {
+      "title": "The Information Retrieval Series (Information Retrieval Preliminaries)",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "crossref"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        3
+      ],
+      "score": 0.3333333333333333,
+      "category": "science",
+      "template": "paper.html",
+      "content": "",
+      "url": "https://oadoi.org/10.1007/978-3-540-75148-9_2",
+      "engine": "crossref",
+      "parsed_url": [
+        "https",
+        "oadoi.org",
+        "/10.1007/978-3-540-75148-9_2",
+        "",
+        "",
+        ""
+      ],
+      "date_of_publication": null,
+      "comments": "",
+      "tags": null,
+      "type": "book-chapter",
+      "authors": [
+        "Jin Zhang"
+      ],
+      "editor": "",
+      "publisher": "Springer Berlin Heidelberg",
+      "journal": "",
+      "volume": "",
+      "pages": "21-46",
+      "number": "",
+      "doi": "10.1007/978-3-540-75148-9_2",
+      "issn": [],
+      "isbn": [
+        "9783540751472"
+      ],
+      "pdf_url": "",
+      "html_url": ""
+    },
+    {
+      "title": "Dynamic Information Retrieval: Theoretical Framework and Application",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": "2016-01-18T17:01:34",
+      "pubdate": "2016-01-18 17:01:34",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "arxiv"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        4
+      ],
+      "score": 0.25,
+      "category": "science",
+      "template": "paper.html",
+      "content": "Theoretical frameworks like the Probability Ranking Principle and its more recent Interactive Information Retrieval variant have guided the development of ranking and retrieval algorithms for decades, yet they are not capable of helping us model problems in Dynamic Information Retrieval which exhibit the following three properties; an observable user signal, retrieval over multiple stages and an overall search intent. In this paper a new theoretical framework for retrieval in these scenarios is proposed. We derive a general dynamic utility function for optimizing over these types of tasks, that takes into account the utility of each stage and the probability of observing user feedback. We apply our framework to experiments over TREC data in the dynamic multi page search scenario as a practical demonstration of its effectiveness and to frame the discussion of its use, its limitations and to compare it against the existing frameworks.",
+      "url": "http://arxiv.org/abs/1601.04605v1",
+      "engine": "arxiv",
+      "parsed_url": [
+        "http",
+        "arxiv.org",
+        "/abs/1601.04605v1",
+        "",
+        "",
+        ""
+      ],
+      "date_of_publication": {
+        "datetime": "2016-01-18T17:01:34"
+      },
+      "comments": "ACM SIGIR International Conference on the Theory of Information Retrieval (ICTIR), 10 pages, 4 figures, 2 algorithms, 3 tables. in Proceedings of the 2015 International Conference on The Theory of Information Retrieval",
+      "tags": [
+        "cs.IR"
+      ],
+      "type": "",
+      "authors": [
+        "Marc Sloan",
+        "Jun Wang"
+      ],
+      "editor": "",
+      "publisher": "",
+      "journal": "",
+      "volume": "",
+      "pages": "",
+      "number": "",
+      "doi": "10.1145/2808194.2809457",
+      "issn": [],
+      "isbn": [],
+      "pdf_url": "https://arxiv.org/pdf/1601.04605v1",
+      "html_url": ""
+    },
+    {
+      "title": "Unsupervised Dense Information Retrieval with Contrastive Learning",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": "2021-12-16T00:00:00",
+      "pubdate": "2021-12-16 00:00:00",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "semantic scholar"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        4
+      ],
+      "score": 0.25,
+      "category": "science",
+      "template": "paper.html",
+      "content": "Recently, information retrieval has seen the emergence of dense retrievers, using neural networks, as an alternative to classical sparse methods based on term-frequency. These models have obtained state-of-the-art results on datasets and tasks where large training sets are available. However, they do not transfer well to new applications with no training data, and are outperformed by unsupervised term-frequency methods such as BM25. In this work, we explore the limits of contrastive learning as a way to train unsupervised dense retrievers and show that it leads to strong performance in various retrieval settings. On the BEIR benchmark our unsupervised model outperforms BM25 on 11 out of 15 datasets for the Recall@100. When used as pre-training before fine-tuning, either on a few thousands in-domain examples or on the large MS~MARCO dataset, our contrastive model leads to improvements on the BEIR benchmark. Finally, we evaluate our approach for multi-lingual retrieval, where training data is even scarcer than for English, and show that our approach leads to strong unsupervised performance. Our model also exhibits strong cross-lingual transfer when fine-tuned on supervised English …",
+      "url": "https://arxiv.org/pdf/2112.09118.pdf",
+      "engine": "semantic scholar",
+      "parsed_url": [
+        "https",
+        "arxiv.org",
+        "/pdf/2112.09118.pdf",
+        "",
+        "",
+        ""
+      ],
+      "date_of_publication": {
+        "datetime": "2021-12-16T00:00:00"
+      },
+      "comments": "1949 citations from the year 2024 to 2026",
+      "tags": [
+        "Computer Science"
+      ],
+      "type": "",
+      "authors": [
+        "Gautier Izacard",
+        "Mathilde Caron",
+        "Lucas Hosseini",
+        "Sebastian Riedel",
+        "P. Bojanowski",
+        "A. Joulin",
+        "E. Grave"
+      ],
+      "editor": "",
+      "publisher": "",
+      "journal": "Trans. Mach. Learn. Res.",
+      "volume": "",
+      "pages": "",
+      "number": "",
+      "doi": null,
+      "issn": [],
+      "isbn": [],
+      "pdf_url": "",
+      "html_url": ""
+    },
+    {
+      "title": "The Information Retrieval Series (Distributed Information Retrieval)",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "crossref"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        4
+      ],
+      "score": 0.25,
+      "category": "science",
+      "template": "paper.html",
+      "content": "",
+      "url": "https://oadoi.org/10.1007/0-306-47019-5_5",
+      "engine": "crossref",
+      "parsed_url": [
+        "https",
+        "oadoi.org",
+        "/10.1007/0-306-47019-5_5",
+        "",
+        "",
+        ""
+      ],
+      "date_of_publication": null,
+      "comments": "",
+      "tags": null,
+      "type": "book-chapter",
+      "authors": [
+        "Jamie Callan"
+      ],
+      "editor": "",
+      "publisher": "Kluwer Academic Publishers",
+      "journal": "",
+      "volume": "",
+      "pages": "127-150",
+      "number": "",
+      "doi": "10.1007/0-306-47019-5_5",
+      "issn": [],
+      "isbn": [
+        "0792378121"
+      ],
+      "pdf_url": "",
+      "html_url": ""
+    }
+  ],
+  "answers": [],
+  "corrections": [],
+  "infoboxes": [],
+  "suggestions": [],
+  "unresponsive_engines": [
+    [
+      "openalex",
+      "too many requests"
+    ],
+    [
+      "pubmed",
+      "timeout"
+    ]
+  ]
+}

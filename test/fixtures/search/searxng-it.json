@@ -1,0 +1,394 @@
+{
+  "query": "http client",
+  "results": [
+    {
+      "url": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Client_hints",
+      "title": "HTTP Client hints",
+      "content": "Client hints are a set of HTTP request header fields that a server can proactively request from a client to get information about the device, network, user, and user-agent-specific preferences. The server can determine which resources to send, based on the information that the client chooses to provide.",
+      "engine": "mdn",
+      "template": "default.html",
+      "parsed_url": [
+        "https",
+        "developer.mozilla.org",
+        "/en-US/docs/Web/HTTP/Guides/Client_hints",
+        "",
+        "",
+        ""
+      ],
+      "img_src": "",
+      "thumbnail": "",
+      "priority": "",
+      "engines": [
+        "mdn"
+      ],
+      "positions": [
+        1
+      ],
+      "score": 1,
+      "category": "it",
+      "publishedDate": null,
+      "iframe_src": null
+    },
+    {
+      "url": "https://stackoverflow.com/q/56365535",
+      "title": "Feign decoder not showing relevant error message from custom exception",
+      "content": "[exception, error-handling, decoder, feign] Ahamedsha // score: 1",
+      "engine": "stackoverflow",
+      "template": "default.html",
+      "parsed_url": [
+        "https",
+        "stackoverflow.com",
+        "/q/56365535",
+        "",
+        "",
+        ""
+      ],
+      "img_src": "",
+      "thumbnail": "",
+      "priority": "",
+      "engines": [
+        "stackoverflow"
+      ],
+      "positions": [
+        1
+      ],
+      "score": 1,
+      "category": "it",
+      "publishedDate": null,
+      "iframe_src": null
+    },
+    {
+      "title": "Httpx: A next-generation HTTP client for Python",
+      "url": "https://news.ycombinator.com/item?id=22000507",
+      "content": "https://www.python-httpx.org/",
+      "metadata": "points: 463 | comments: 115",
+      "author": "tomchristie",
+      "publishedDate": "2020-01-09T12:07:33",
+      "engine": "hackernews",
+      "template": "default.html",
+      "parsed_url": [
+        "https",
+        "news.ycombinator.com",
+        "/item",
+        "",
+        "id=22000507",
+        ""
+      ],
+      "img_src": "",
+      "thumbnail": "",
+      "priority": "",
+      "engines": [
+        "hackernews"
+      ],
+      "positions": [
+        1
+      ],
+      "score": 1,
+      "category": "it",
+      "iframe_src": null,
+      "pubdate": "2020-01-09 12:07:33"
+    },
+    {
+      "url": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers",
+      "title": "HTTP headers",
+      "content": "HTTP headers let the client and the server pass additional information with a message in a request or response. In HTTP/1.X, a header is a case-insensitive name followed by a colon, then optional whitespace which will be ignored, and finally by its value (for example: Allow: POST). In HTTP/2 and above, headers are displayed in lowercase when viewed in developer tools (accept: */*), and prefixed with a colon for a special group of pseudo-headers (:status: 200). You can find more information on the syntax in each protocol version in the HTTP messages page.",
+      "engine": "mdn",
+      "template": "default.html",
+      "parsed_url": [
+        "https",
+        "developer.mozilla.org",
+        "/en-US/docs/Web/HTTP/Reference/Headers",
+        "",
+        "",
+        ""
+      ],
+      "img_src": "",
+      "thumbnail": "",
+      "priority": "",
+      "engines": [
+        "mdn"
+      ],
+      "positions": [
+        2
+      ],
+      "score": 0.5,
+      "category": "it",
+      "publishedDate": null,
+      "iframe_src": null
+    },
+    {
+      "url": "https://stackoverflow.com/q/80023075",
+      "title": "Facebook sharing - message, image inconsistently showing",
+      "content": "[facebook-graph-api, facebook-opengraph, php-curl] Andy Wallace // score: 0",
+      "engine": "stackoverflow",
+      "template": "default.html",
+      "parsed_url": [
+        "https",
+        "stackoverflow.com",
+        "/q/80023075",
+        "",
+        "",
+        ""
+      ],
+      "img_src": "",
+      "thumbnail": "",
+      "priority": "",
+      "engines": [
+        "stackoverflow"
+      ],
+      "positions": [
+        2
+      ],
+      "score": 0.5,
+      "category": "it",
+      "publishedDate": null,
+      "iframe_src": null
+    },
+    {
+      "title": "Postman: a powerful HTTP client (for Chrome) to test web services",
+      "url": "https://news.ycombinator.com/item?id=7615365",
+      "content": "http://www.getpostman.com/",
+      "metadata": "points: 429 | comments: 140",
+      "author": "caiobegotti",
+      "publishedDate": "2014-04-20T01:03:58",
+      "engine": "hackernews",
+      "template": "default.html",
+      "parsed_url": [
+        "https",
+        "news.ycombinator.com",
+        "/item",
+        "",
+        "id=7615365",
+        ""
+      ],
+      "img_src": "",
+      "thumbnail": "",
+      "priority": "",
+      "engines": [
+        "hackernews"
+      ],
+      "positions": [
+        2
+      ],
+      "score": 0.5,
+      "category": "it",
+      "iframe_src": null,
+      "pubdate": "2014-04-20 01:03:58"
+    },
+    {
+      "url": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides",
+      "title": "HTTP guides",
+      "content": "This page lists guides for HTTP. They're intended to help you understand what kinds of things are possible using the HTTP protocol.",
+      "engine": "mdn",
+      "template": "default.html",
+      "parsed_url": [
+        "https",
+        "developer.mozilla.org",
+        "/en-US/docs/Web/HTTP/Guides",
+        "",
+        "",
+        ""
+      ],
+      "img_src": "",
+      "thumbnail": "",
+      "priority": "",
+      "engines": [
+        "mdn"
+      ],
+      "positions": [
+        3
+      ],
+      "score": 0.3333333333333333,
+      "category": "it",
+      "publishedDate": null,
+      "iframe_src": null
+    },
+    {
+      "url": "https://stackoverflow.com/q/23514087",
+      "title": "Not able to install bower using npm",
+      "content": "[node.js, npm, bower, bower-install] 3gwebtrain // score: 3",
+      "engine": "stackoverflow",
+      "template": "default.html",
+      "parsed_url": [
+        "https",
+        "stackoverflow.com",
+        "/q/23514087",
+        "",
+        "",
+        ""
+      ],
+      "img_src": "",
+      "thumbnail": "",
+      "priority": "",
+      "engines": [
+        "stackoverflow"
+      ],
+      "positions": [
+        3
+      ],
+      "score": 0.3333333333333333,
+      "category": "it",
+      "publishedDate": null,
+      "iframe_src": null
+    },
+    {
+      "title": "Httpie: A CLI http client",
+      "url": "https://news.ycombinator.com/item?id=10418882",
+      "content": "http://radek.io/2015/10/20/httpie/",
+      "metadata": "points: 391 | comments: 49",
+      "author": "astro-",
+      "publishedDate": "2015-10-20T13:11:51",
+      "engine": "hackernews",
+      "template": "default.html",
+      "parsed_url": [
+        "https",
+        "news.ycombinator.com",
+        "/item",
+        "",
+        "id=10418882",
+        ""
+      ],
+      "img_src": "",
+      "thumbnail": "",
+      "priority": "",
+      "engines": [
+        "hackernews"
+      ],
+      "positions": [
+        3
+      ],
+      "score": 0.3333333333333333,
+      "category": "it",
+      "iframe_src": null,
+      "pubdate": "2015-10-20 13:11:51"
+    },
+    {
+      "template": "packages.html",
+      "url": "https://hub.docker.com/r/jetbrains/intellij-http-client",
+      "title": "jetbrains/intellij-http-client",
+      "content": "Official Docker image for IntelliJ HTTP Client CLI",
+      "thumbnail": "https://www.gravatar.com/avatar/6b99d2c31b59875033a5c8f12cbc5599?s=80&r=g&d=mm",
+      "package_name": "jetbrains/intellij-http-client",
+      "maintainer": "JetBrains",
+      "publishedDate": "2026-12-10T12:16:29.955221+00:00",
+      "popularity": "1M+ pulls, 18 stars",
+      "tags": [
+        "arm64",
+        "unknown",
+        "amd64"
+      ],
+      "engine": "docker hub",
+      "parsed_url": [
+        "https",
+        "hub.docker.com",
+        "/r/jetbrains/intellij-http-client",
+        "",
+        "",
+        ""
+      ],
+      "img_src": "",
+      "priority": "",
+      "engines": [
+        "docker hub"
+      ],
+      "positions": [
+        1
+      ],
+      "score": 1,
+      "category": "it",
+      "iframe_src": null,
+      "pubdate": "2026-12-10 12:16:29+0000"
+    },
+    {
+      "template": "packages.html",
+      "url": "https://github.com/axios/axios",
+      "title": "axios/axios",
+      "content": "JavaScript / Promise based HTTP client for the browser and node.js",
+      "thumbnail": "https://avatars.githubusercontent.com/u/32372333?v=4",
+      "package_name": "axios",
+      "maintainer": "axios",
+      "publishedDate": "2026-12-16T08:42:02+00:00",
+      "tags": [
+        "hacktoberfest",
+        "http-client",
+        "javascript",
+        "nodejs",
+        "promise"
+      ],
+      "popularity": 109430,
+      "license_name": "MIT License",
+      "license_url": "https://spdx.org/licenses/MIT.html",
+      "homepage": "https://axios-http.com",
+      "source_code_url": "https://github.com/axios/axios.git",
+      "engine": "github",
+      "parsed_url": [
+        "https",
+        "github.com",
+        "/axios/axios",
+        "",
+        "",
+        ""
+      ],
+      "img_src": "",
+      "priority": "",
+      "engines": [
+        "github"
+      ],
+      "positions": [
+        1
+      ],
+      "score": 1,
+      "category": "it",
+      "iframe_src": null,
+      "pubdate": "2026-12-16 08:42:02+0000"
+    },
+    {
+      "template": "packages.html",
+      "url": "https://hub.docker.com/_/httpd",
+      "title": "httpd",
+      "content": "The Apache HTTP Server Project",
+      "thumbnail": "https://djeqr6to3dedg.cloudfront.net/repo-logos/library/httpd/live/logo-1792214044973.png",
+      "package_name": "httpd",
+      "maintainer": "library",
+      "publishedDate": "2026-12-16T07:52:50.245784+00:00",
+      "popularity": "1B+ pulls, 4935 stars",
+      "tags": [
+        "amd64",
+        "arm",
+        "ppc64le",
+        "unknown",
+        "386",
+        "arm64",
+        "mips64le",
+        "riscv64",
+        "s390x"
+      ],
+      "engine": "docker hub",
+      "parsed_url": [
+        "https",
+        "hub.docker.com",
+        "/_/httpd",
+        "",
+        "",
+        ""
+      ],
+      "img_src": "",
+      "priority": "",
+      "engines": [
+        "docker hub"
+      ],
+      "positions": [
+        2
+      ],
+      "score": 0.5,
+      "category": "it",
+      "iframe_src": null,
+      "pubdate": "2026-12-16 07:52:50+0000"
+    }
+  ],
+  "answers": [],
+  "corrections": [],
+  "infoboxes": [],
+  "suggestions": [],
+  "unresponsive_engines": []
+}

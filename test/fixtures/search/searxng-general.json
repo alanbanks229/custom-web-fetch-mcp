@@ -1,0 +1,370 @@
+{
+  "query": "node fs readFile",
+  "results": [
+    {
+      "template": "default.html",
+      "title": "Reading files with Node.js",
+      "content": "Reading files with Node.js The simplest way to read a file in Node.js is to use the fs.readFile () method, passing it the file path, encoding and a callback function that will be called with the file data (and the error):",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "duckduckgo"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        1
+      ],
+      "score": 1,
+      "category": "general",
+      "url": "https://nodejs.org/learn/manipulating-files/reading-files-with-nodejs",
+      "engine": "duckduckgo",
+      "parsed_url": [
+        "https",
+        "nodejs.org",
+        "/learn/manipulating-files/reading-files-with-nodejs",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "File system | Node.js v26.15.0 Documentation",
+      "content": "Using fs.exists () to check for the existence of a file before calling fs.open (), fs.readFile (), or fs.writeFile () is not recommended. Doing so introduces a race condition, since other processes may change the file's state between the two calls.",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "duckduckgo"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        2
+      ],
+      "score": 0.5,
+      "category": "general",
+      "url": "https://nodejs.org/api/fs.html",
+      "engine": "duckduckgo",
+      "parsed_url": [
+        "https",
+        "nodejs.org",
+        "/api/fs.html",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "Node JS fs.readFile() Method - GeeksforGeeks",
+      "content": "In Node.js, the fs.readFile () method is a fundamental tool for reading files asynchronously, allowing your application to remain responsive while accessing file data. This method is part of Node.js's File System (fs) module, which provides an API for interacting with the file system. It's key features are: Non-blocking execution: It operates asynchronously, so other operations can continue ...",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "duckduckgo"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        3
+      ],
+      "score": 0.3333333333333333,
+      "category": "general",
+      "url": "https://www.geeksforgeeks.org/node-js/node-js-fs-readfile-method/",
+      "engine": "duckduckgo",
+      "parsed_url": [
+        "https",
+        "www.geeksforgeeks.org",
+        "/node-js/node-js-fs-readfile-method/",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "Node JS fs.readFileSync() Method - GeeksforGeeks",
+      "content": "The fs.readFileSync () method in Node.js reads files synchronously, meaning execution pauses until the file is fully read. It belongs to the built-in fs module and is typically used in simple scripts or during initialization where blocking is acceptable.",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "duckduckgo"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        4
+      ],
+      "score": 0.25,
+      "category": "general",
+      "url": "https://www.geeksforgeeks.org/node-js/node-js-fs-readfilesync-method/",
+      "engine": "duckduckgo",
+      "parsed_url": [
+        "https",
+        "www.geeksforgeeks.org",
+        "/node-js/node-js-fs-readfilesync-method/",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "Node.js File System Module - W3Schools",
+      "content": "The Node.js File System module (fs) provides a comprehensive set of methods for working with the file system on your computer.",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "duckduckgo"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        5
+      ],
+      "score": 0.2,
+      "category": "general",
+      "url": "https://www.w3schools.com/nodejs/nodejs_filesystem.asp",
+      "engine": "duckduckgo",
+      "parsed_url": [
+        "https",
+        "www.w3schools.com",
+        "/nodejs/nodejs_filesystem.asp",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "How to read file with async/await properly? - Stack Overflow",
+      "content": "This handles the mess of not being able to leverage async-await with FS normally. Thank you for this! You saved me a ton! There is no answer that really addresses this like yours.",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "duckduckgo"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        6
+      ],
+      "score": 0.16666666666666666,
+      "category": "general",
+      "url": "https://stackoverflow.com/questions/46867517/how-to-read-file-with-async-await-properly",
+      "engine": "duckduckgo",
+      "parsed_url": [
+        "https",
+        "stackoverflow.com",
+        "/questions/46867517/how-to-read-file-with-async-await-properly",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "fs.readFile () — Node.js Reference — jsschools",
+      "content": "Reference / Node.js / fs fs.readFile () Asynchronously reads the entire contents of a file.",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "duckduckgo"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        7
+      ],
+      "score": 0.14285714285714285,
+      "category": "general",
+      "url": "https://jsschools.com/node/reference/fs/readFile/",
+      "engine": "duckduckgo",
+      "parsed_url": [
+        "https",
+        "jsschools.com",
+        "/node/reference/fs/readFile/",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "fs.readFile (path [, options], callback) | Node.js API 文档",
+      "content": "fs.readFile () 函数会将整个文件缓存在内存中。 为了尽量减少内存消耗，在可能的情况下，建议使用 fs.createReadStream () 进行流式处理。 🌐 The fs.readFile () function buffers the entire file. To minimize memory costs, when possible prefer streaming via fs.createReadStream ().",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "duckduckgo"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        8
+      ],
+      "score": 0.125,
+      "category": "general",
+      "url": "https://nodejs.cn/api/fs/fs_readfile_path_options_callback.html",
+      "engine": "duckduckgo",
+      "parsed_url": [
+        "https",
+        "nodejs.cn",
+        "/api/fs/fs_readfile_path_options_callback.html",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "How to Read a File in Node.js - CodeForGeek",
+      "content": "We can read a file in NodeJS using fs module. We can read file in synchronous and asynchronous mode using readFile() and readFileSync() methods.",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "duckduckgo"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        9
+      ],
+      "score": 0.1111111111111111,
+      "category": "general",
+      "url": "https://codeforgeek.com/nodejs-read-file/",
+      "engine": "duckduckgo",
+      "parsed_url": [
+        "https",
+        "codeforgeek.com",
+        "/nodejs-read-file/",
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "template": "default.html",
+      "title": "How to read a file in Node.js - devhints.io",
+      "content": "Use readFile from node:fs/promises with await to read a UTF-8 text file without blocking the Node.js event loop.",
+      "img_src": "",
+      "iframe_src": "",
+      "audio_src": "",
+      "thumbnail": "",
+      "publishedDate": null,
+      "pubdate": "",
+      "length": null,
+      "views": "",
+      "author": "",
+      "metadata": "",
+      "priority": "",
+      "engines": [
+        "duckduckgo"
+      ],
+      "open_group": false,
+      "close_group": false,
+      "positions": [
+        10
+      ],
+      "score": 0.1,
+      "category": "general",
+      "url": "https://devhints.io/nodejs-read-file",
+      "engine": "duckduckgo",
+      "parsed_url": [
+        "https",
+        "devhints.io",
+        "/nodejs-read-file",
+        "",
+        "",
+        ""
+      ]
+    }
+  ],
+  "answers": [],
+  "corrections": [],
+  "infoboxes": [],
+  "suggestions": [],
+  "unresponsive_engines": []
+}

@@ -1,0 +1,409 @@
+import * as z from 'zod/v4';
+
+import {
+  BodyTooLargeError,
+  cut,
+  discardResponse,
+  errorMessages,
+  isAbortLike,
+  networkErrorCode,
+  readBodyCapped,
+  retryAfterMs,
+  sleep,
+  toIsoDate
+} from './http.js';
+import { checkOutboundQuery } from './privacy.js';
+import {
+  SearchProviderError,
+  type EngineFailureReason,
+  type ProbeResult,
+  type ProviderInfo,
+  type SearchCandidate,
+  type SearchProvider,
+  type SearchProviderErrorKind,
+  type SearchProviderResponse,
+  type SearchRequest
+} from './types.js';
+
+/**
+ * The only code that talks to SearXNG (docs/web-search/05-retrieval-and-ranking.md#provider-search,
+ * 02-architecture.md#the-probe). Plain fetch to a configured loopback URL (ADR-10): it is not the
+ * guarded fetch, and no URL from a response is ever requested.
+ */
+
+const REQUEST_TIMEOUT_MS = 6_000;
+const PROBE_TIMEOUT_MS = 1_500;
+const DESCRIBE_TIMEOUT_MS = 3_000;
+const DESCRIBE_TTL_MS = 10 * 60 * 1000;
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_RESULTS = 60;
+const MAX_TITLE = 300;
+const MAX_SNIPPET = 500;
+const RETRY_BASE_MS = 250;
+const RETRY_AFTER_CAP_MS = 2_000;
+
+const resultSchema = z.looseObject({
+  url: z.string(),
+  title: z.string(),
+  content: z.string().nullish(),
+  engines: z.array(z.string()).nullish(),
+  engine: z.string().nullish(),
+  positions: z.array(z.number()).nullish(),
+  publishedDate: z.string().nullish(),
+  category: z.string().nullish()
+});
+
+const configSchema = z.looseObject({
+  version: z.string().nullish(),
+  engines: z.array(
+    z.looseObject({
+      name: z.string(),
+      enabled: z.boolean().nullish(),
+      categories: z.array(z.string()).nullish(),
+      time_range_support: z.boolean().nullish()
+    })
+  )
+});
+
+export interface SearxngProviderOptions {
+  readonly baseUrl: URL;
+  readonly userAgent: string;
+  readonly fetchFn?: typeof fetch;
+  readonly now?: () => number;
+  /** Configured secret values that must never be sent in a query (privacy guard). */
+  readonly outboundSecrets?: readonly string[];
+  /** Test seam for retry jitter. */
+  readonly random?: () => number;
+}
+
+export function createSearxngProvider(options: SearxngProviderOptions): SearchProvider {
+  const fetchFn = options.fetchFn ?? fetch;
+  const now = options.now ?? Date.now;
+  const random = options.random ?? Math.random;
+  const secrets = options.outboundSecrets ?? [];
+  const headers = {
+    Accept: 'application/json',
+    'User-Agent': options.userAgent
+  } as const;
+  let described: { at: number; info: ProviderInfo } | undefined;
+  let describing: Promise<ProviderInfo> | undefined;
+
+  const url = (path: string) => new URL(path, options.baseUrl);
+
+  async function describe(signal: AbortSignal): Promise<ProviderInfo> {
+    if (described && now() - described.at < DESCRIBE_TTL_MS) {
+      return described.info;
+    }
+
+    describing ??= (async () => {
+      try {
+        const response = await fetchFn(url('/config'), {
+          method: 'GET',
+          headers,
+          redirect: 'error',
+          signal: AbortSignal.any([signal, AbortSignal.timeout(DESCRIBE_TIMEOUT_MS)])
+        });
+        if (response.status !== 200) {
+          await discardResponse(response);
+          throw new SearchProviderError('invalid_response', `GET /config returned HTTP ${response.status}`, response.status);
+        }
+
+        const parsed = configSchema.safeParse(JSON.parse(await readBodyCapped(response, MAX_BODY_BYTES)));
+        if (!parsed.success) {
+          throw new SearchProviderError('invalid_response', 'GET /config returned an unexpected shape');
+        }
+
+        const info: ProviderInfo = {
+          version: parsed.data.version ?? undefined,
+          engines: parsed.data.engines
+            .filter((engine) => engine.enabled !== false)
+            .map((engine) => ({
+              name: engine.name,
+              categories: engine.categories ?? [],
+              timeRangeSupport: engine.time_range_support === true
+            }))
+        };
+        described = { at: now(), info };
+        return info;
+      } catch (error) {
+        if (error instanceof SearchProviderError) {
+          throw error;
+        }
+
+        throw new SearchProviderError(isAbortLike(error) ? 'timeout' : 'unreachable', 'GET /config failed');
+      } finally {
+        describing = undefined;
+      }
+    })();
+
+    return describing;
+  }
+
+  function timeRangeDecision(request: SearchRequest): boolean {
+    if (!request.freshness || !described) {
+      return false;
+    }
+
+    const inCategory = described.info.engines.filter((engine) => engine.categories.includes(request.category));
+    if (inCategory.length === 0) {
+      return false;
+    }
+
+    const supporting = inCategory.filter((engine) => engine.timeRangeSupport).length;
+    return supporting * 2 >= inCategory.length;
+  }
+
+  async function attempt(
+    request: SearchRequest,
+    timeRange: boolean,
+    signal: AbortSignal,
+    deadline: number
+  ): Promise<{ ok: true; body: unknown } | { ok: false; error: SearchProviderError; retryable: boolean; waitMs?: number }> {
+    const form = new URLSearchParams({
+      q: request.query,
+      format: 'json',
+      locale: 'en',
+      categories: request.category,
+      pageno: '1'
+    });
+    if (request.language) {
+      form.set('language', request.language);
+    }
+
+    if (timeRange && request.freshness) {
+      form.set('time_range', request.freshness);
+    }
+
+    const timeoutMs = Math.max(1, Math.min(REQUEST_TIMEOUT_MS, deadline - now()));
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    let response: Response;
+    try {
+      response = await fetchFn(url('/search'), {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form,
+        redirect: 'error',
+        signal: AbortSignal.any([signal, timeoutSignal])
+      });
+    } catch (error) {
+      if (signal.aborted) {
+        throw signal.reason ?? error;
+      }
+
+      if (timeoutSignal.aborted || isAbortLike(error)) {
+        return { ok: false, error: new SearchProviderError('timeout', 'SearXNG did not answer in time'), retryable: false };
+      }
+
+      if (/redirect/i.test(errorMessages(error))) {
+        return { ok: false, error: new SearchProviderError('invalid_response', 'SearXNG answered with a redirect'), retryable: false };
+      }
+
+      const code = networkErrorCode(error);
+      const reset = code === 'ECONNRESET' || code === 'UND_ERR_SOCKET' || code === 'EPIPE';
+      return { ok: false, error: new SearchProviderError('unreachable', 'SearXNG could not be reached'), retryable: reset };
+    }
+
+    if (response.status !== 200) {
+      const status = response.status;
+      const waitMs = retryAfterMs(response);
+      await discardResponse(response);
+      const kind: SearchProviderErrorKind =
+        status === 403
+          ? 'json_disabled'
+          : status === 429
+            ? 'rate_limited'
+            : status === 400
+              ? 'bad_request'
+              : status >= 500
+                ? 'server_error'
+                : 'invalid_response';
+      return {
+        ok: false,
+        error: new SearchProviderError(kind, `SearXNG answered HTTP ${status}`, status),
+        retryable: status === 502 || status === 503,
+        waitMs
+      };
+    }
+
+    try {
+      const text = await readBodyCapped(response, MAX_BODY_BYTES);
+      return { ok: true, body: JSON.parse(text) };
+    } catch (error) {
+      if (signal.aborted) {
+        throw signal.reason ?? error;
+      }
+
+      const message = error instanceof BodyTooLargeError ? 'SearXNG response is too large' : 'SearXNG response is not valid JSON';
+      return { ok: false, error: new SearchProviderError('invalid_response', message), retryable: false };
+    }
+  }
+
+  async function search(
+    request: SearchRequest,
+    { signal, deadline }: { signal: AbortSignal; deadline: number }
+  ): Promise<SearchProviderResponse> {
+    const guard = checkOutboundQuery(request.query, secrets);
+    if (!guard.ok) {
+      throw new SearchProviderError('privacy_refused', 'Query refused by the outbound privacy guard');
+    }
+
+    const started = now();
+    const timeRange = timeRangeDecision(request);
+    let result = await attempt(request, timeRange, signal, deadline);
+
+    if (!result.ok && result.retryable) {
+      let waitMs = result.waitMs;
+      if (waitMs !== undefined && waitMs > RETRY_AFTER_CAP_MS) {
+        waitMs = undefined; // Retry-After beyond the cap: do not wait, do not retry
+      } else {
+        waitMs ??= Math.round(RETRY_BASE_MS * (0.5 + random()));
+        if (deadline - now() >= waitMs + 1_000) {
+          await sleep(waitMs, signal);
+          result = await attempt(request, timeRange, signal, deadline);
+        }
+      }
+    }
+
+    if (!result.ok) {
+      throw result.error;
+    }
+
+    return parseResults(result.body, request, timeRange, now(), started, described?.info.version);
+  }
+
+  async function probe(signal: AbortSignal): Promise<ProbeResult> {
+    const combined = AbortSignal.any([signal, AbortSignal.timeout(PROBE_TIMEOUT_MS)]);
+    try {
+      const health = await fetchFn(url('/healthz'), { method: 'GET', headers, redirect: 'error', signal: combined });
+      await discardResponse(health);
+      if (health.status !== 200) {
+        return { kind: 'misconfigured', reason: 'unexpected_response' };
+      }
+
+      const response = await fetchFn(url('/search'), {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ format: 'json' }),
+        redirect: 'error',
+        signal: combined
+      });
+
+      if (response.status === 403) {
+        await discardResponse(response);
+        return { kind: 'misconfigured', reason: 'json_disabled' };
+      }
+
+      if (response.status !== 400) {
+        await discardResponse(response);
+        return { kind: 'misconfigured', reason: 'unexpected_response' };
+      }
+
+      try {
+        const body = JSON.parse(await readBodyCapped(response, 64 * 1024)) as unknown;
+        if (body && typeof body === 'object' && typeof (body as { error?: unknown }).error === 'string') {
+          return { kind: 'ready' };
+        }
+      } catch {
+        // fall through
+      }
+
+      return { kind: 'misconfigured', reason: 'unexpected_response' };
+    } catch (error) {
+      if (combined.aborted || isAbortLike(error)) {
+        return { kind: 'unavailable', reason: 'timeout' };
+      }
+
+      if (/redirect/i.test(errorMessages(error))) {
+        return { kind: 'misconfigured', reason: 'unexpected_response' };
+      }
+
+      return { kind: 'unavailable', reason: 'unreachable' };
+    }
+  }
+
+  return { name: 'searxng', search, probe, describe };
+}
+
+function parseResults(
+  body: unknown,
+  request: SearchRequest,
+  timeRangeApplied: boolean,
+  now: number,
+  started: number,
+  version: string | undefined
+): SearchProviderResponse {
+  if (!body || typeof body !== 'object' || !Array.isArray((body as { results?: unknown }).results)) {
+    throw new SearchProviderError('invalid_response', 'SearXNG response has no results array');
+  }
+
+  const raw = (body as { results: unknown[] }).results;
+  const retrievedAt = new Date(now).toISOString();
+  const candidates: SearchCandidate[] = [];
+  const responded = new Set<string>();
+
+  for (const item of raw) {
+    if (candidates.length >= MAX_RESULTS) {
+      break;
+    }
+
+    const parsed = resultSchema.safeParse(item);
+    if (!parsed.success) {
+      continue;
+    }
+
+    const result = parsed.data;
+    const engines = (result.engines && result.engines.length > 0 ? result.engines : result.engine ? [result.engine] : []).slice(0, 20);
+    const positions = (result.positions ?? []).filter((p) => Number.isInteger(p) && p > 0).slice(0, 20);
+    for (const engine of engines) {
+      responded.add(engine);
+    }
+
+    candidates.push({
+      url: result.url,
+      title: cut(result.title, MAX_TITLE),
+      snippet: cut(result.content ?? '', MAX_SNIPPET),
+      engines,
+      positions,
+      ...(toIsoDate(result.publishedDate, now) ? { publishedAt: toIsoDate(result.publishedDate, now) } : {}),
+      category: result.category ?? request.category,
+      queryIndex: request.queryIndex,
+      provider: 'searxng',
+      retrievedAt
+    });
+  }
+
+  const unresponsiveRaw = (body as { unresponsive_engines?: unknown }).unresponsive_engines;
+  const enginesUnresponsive: { engine: string; reason: EngineFailureReason }[] = [];
+  if (Array.isArray(unresponsiveRaw)) {
+    for (const pair of unresponsiveRaw) {
+      if (Array.isArray(pair) && typeof pair[0] === 'string') {
+        enginesUnresponsive.push({ engine: cut(pair[0], 60), reason: mapEngineReason(String(pair[1] ?? '')) });
+      }
+    }
+  }
+
+  return {
+    candidates,
+    diagnostics: {
+      provider: 'searxng',
+      ...(version ? { version } : {}),
+      enginesResponded: [...responded],
+      enginesUnresponsive,
+      latencyMs: Math.max(0, now - started),
+      timeRangeApplied
+    }
+  };
+}
+
+export function mapEngineReason(message: string): EngineFailureReason {
+  const text = message.replace(/^Suspended:\s*/i, '').toLowerCase();
+  if (text.includes('access denied')) return 'access_denied';
+  if (text.includes('captcha')) return 'captcha';
+  if (text.includes('too many requests')) return 'rate_limited';
+  if (text.includes('timeout')) return 'timeout';
+  if (text.includes('http connection error')) return 'connection_error';
+  if (text.includes('http error')) return 'http_error';
+  if (text.includes('parsing error')) return 'parse_error';
+  if (text.includes('unexpected crash')) return 'crash';
+  return 'other';
+}
