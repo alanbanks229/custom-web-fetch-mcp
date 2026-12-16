@@ -1,0 +1,68 @@
+# SearXNG settings for the optional web_search backend. Contains no secret:
+# SEARXNG_SECRET comes from deploy/searxng/.env (git-ignored, created by search:setup).
+# Metered providers (Brave, Exa, Tavily) are NOT configured here on purpose: they are
+# called directly by the MCP server through its usage ledger. Never add `braveapi` or
+# any other keyed engine here, because requests through SearXNG would bypass that ledger.
+# See docs/web-search/03-searxng-deployment.md and 10-metered-providers.md.
+use_default_settings:
+  engines:
+    keep_only:
+      - duckduckgo     # general; HTML scraping, best-effort only
+      - google cse     # reserve, disabled below (unofficial stopgap; not a foundation)
+      - brave          # parent of brave.news; kept only so the child loads
+      - brave.news
+      - yahoo          # reserve, disabled below
+      - yandex         # reserve, disabled below
+      - mwmbl          # reserve, disabled below
+      - github
+      - stackoverflow
+      - mdn
+      - npm
+      - docker hub
+      - hackernews
+      - arxiv
+      - semantic scholar
+      - crossref
+      - openalex
+      - pubmed
+      - wikipedia
+      - wikidata
+
+general:
+  instance_name: "web-fetch-mcp search"
+
+server:
+  limiter: false
+  public_instance: false
+  image_proxy: false
+  # secret_key is supplied by SEARXNG_SECRET
+
+search:
+  formats:
+    - html
+    - json
+  autocomplete: ""
+  safe_search: 0
+
+engines:
+  - name: google cse
+    disabled: true
+  - name: brave
+    disabled: true
+  - name: yahoo
+    disabled: true
+  - name: yandex
+    disabled: true
+  - name: mwmbl
+    disabled: true
+  - name: hackernews
+    disabled: false
+  - name: npm
+    disabled: false
+  - name: openalex
+    disabled: false
+  - name: crossref
+    disabled: false
+    timeout: 6.0
+  - name: arxiv
+    timeout: 8.0

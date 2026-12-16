@@ -1,0 +1,41 @@
+# Optional, loopback-only SearXNG for the web_search tool.
+# Do not run this file directly: use `npm run search:up` (scripts/search.sh), which
+# passes the pinned image from image.env. See docs/web-search/03-searxng-deployment.md.
+name: web-fetch-mcp-search
+
+services:
+  searxng:
+    image: ${SEARXNG_IMAGE:?SEARXNG_IMAGE is not set - run via scripts/search.sh}
+    container_name: web-fetch-mcp-searxng
+    restart: unless-stopped
+    user: "977:977"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:3003:8080"
+    env_file:
+      - .env
+    environment:
+      FORCE_OWNERSHIP: "false"
+    volumes:
+      - ./settings.yml:/etc/searxng/settings.yml:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+      - /var/cache/searxng:rw,noexec,nosuid,size=64m,uid=977,gid=977
+    mem_limit: 512m
+    cpus: 2
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+      start_interval: 2s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
