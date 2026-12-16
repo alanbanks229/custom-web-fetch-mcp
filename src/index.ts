@@ -50,6 +50,17 @@ async function main(): Promise<void> {
           }
         })
         .catch(() => undefined);
+
+      // Metered providers: one local, network-free line (never a provider call at startup).
+      if (search.meter) {
+        const status = Object.fromEntries(
+          search.meter.enabledProviders().map((name) => {
+            const usable = search.meter?.usable(name);
+            return [name, usable?.usable ? 'usable' : usable?.reason ?? 'unknown'];
+          })
+        );
+        logger.info('Metered search providers', status);
+      }
     }
   });
 

@@ -174,7 +174,7 @@ export function createSearxngProvider(options: SearxngProviderOptions): SearchPr
       form.set('time_range', request.freshness);
     }
 
-    const timeoutMs = Math.max(1, Math.min(REQUEST_TIMEOUT_MS, deadline - now()));
+    const timeoutMs = Math.max(1, Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now()));
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
     let response: Response;
     try {
@@ -257,7 +257,7 @@ export function createSearxngProvider(options: SearxngProviderOptions): SearchPr
         waitMs = undefined; // Retry-After beyond the cap: do not wait, do not retry
       } else {
         waitMs ??= Math.round(RETRY_BASE_MS * (0.5 + random()));
-        if (deadline - now() >= waitMs + 1_000) {
+        if (deadline - Date.now() >= waitMs + 1_000) {
           await sleep(waitMs, signal);
           result = await attempt(request, timeRange, signal, deadline);
         }

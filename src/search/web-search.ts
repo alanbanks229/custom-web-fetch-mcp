@@ -13,6 +13,14 @@ import { checkOutboundQuery, OUTBOUND_REFUSAL_MESSAGE } from './privacy.js';
 import { normaliseDomains, planQueries, withSiteFilter } from './query.js';
 import { createReadiness, type Readiness, type ReadinessState } from './readiness.js';
 import { createSearxngProvider } from './searxng-provider.js';
+import { createBraveProvider } from './brave-provider.js';
+import { METERED_PROVIDERS, type MeteredProviderName } from './config.js';
+import { createExaProvider } from './exa-provider.js';
+import { openLedger, type UsageLedger } from './ledger.js';
+import { clientKeyFor, createMeter, type Meter } from './meter.js';
+import { loadPricing, type PricingLoad } from './pricing.js';
+import { createRoutedExecutor, routedAvailability } from './router.js';
+import { createTavilyProvider } from './tavily-provider.js';
 import {
   SearchProviderError,
   type EngineFailureReason,
@@ -86,7 +94,7 @@ export interface ProviderRun {
 
 export type SearchExecutor = (
   plan: SearchPlan,
-  context: { signal: AbortSignal; deadline: number; clientIp: string; toolCallId: string }
+  context: { signal: AbortSignal; deadline: number; clientIp: string; clientKey: string; toolCallId: string }
 ) => Promise<ProviderRun>;
 
 export interface Availability {
@@ -137,7 +145,8 @@ export function createWebSearchService(deps: WebSearchServiceDeps): WebSearchSer
 
     const budget = resolveBudget(input, mode, deps.config.maxTokenBudget);
     const deadlineMs = Math.min(MODE_DEADLINE_MS[mode], deps.config.deadlineMs);
-    const deadline = started + deadlineMs;
+    // Deadlines are wall-clock times (the injectable `now` is for reporting and ledger timestamps).
+    const deadline = Date.now() + deadlineMs;
     const timeout = AbortSignal.timeout(deadlineMs);
     const signal = AbortSignal.any([context.signal, timeout]);
 
@@ -157,7 +166,7 @@ export function createWebSearchService(deps: WebSearchServiceDeps): WebSearchSer
 
     let run: ProviderRun;
     try {
-      run = await deps.executor(plan, { signal, deadline, clientIp: context.clientIp, toolCallId });
+      run = await deps.executor(plan, { signal, deadline, clientIp: context.clientIp, clientKey: clientKeyFor(context.clientIp), toolCallId });
     } catch (error) {
       if (context.signal.aborted) {
         throw error;
@@ -499,12 +508,30 @@ export async function searchHealth(search: SearchServices, config: AppConfig): P
     }
   }
 
+  // Metered providers: local, network-free figures (labelled estimated / provider_reported).
+  const providers: Record<string, unknown>[] = [];
+  if (config.search?.enabled) {
+    for (const name of METERED_PROVIDERS) {
+      const entry = config.search.metered[name];
+      if (search.meter && entry.enabled) {
+        providers.push(search.meter.summary(name));
+      } else if (entry.disabledReason) {
+        providers.push({ provider: name, enabled: false, state: 'not_usable', reason: entry.disabledReason });
+      }
+    }
+  }
+
+  const searxngReady = state.kind === 'ready';
+  const meteredUsable = search.meter ? search.meter.enabledProviders().some((name) => search.meter?.usable(name).usable) : false;
+
   return {
     enabled: true,
-    state: state.kind,
-    reason: 'reason' in state ? state.reason : null,
+    state: searxngReady || meteredUsable ? 'ready' : state.kind,
+    reason: searxngReady || meteredUsable ? null : 'reason' in state ? state.reason : null,
+    searxng: { state: state.kind, ...('reason' in state ? { reason: state.reason } : {}) },
     lastProbeAt: current.checkedAt !== undefined ? new Date(current.checkedAt).toISOString() : null,
     ...(provider ? { provider } : {}),
+    ...(providers.length ? { providers } : {}),
     reranker: { configured: config.search?.enabled ? config.search.reranker : 'lexical' },
     rssMb: Math.round(process.memoryUsage().rss / (1024 * 1024))
   };
@@ -518,6 +545,8 @@ export interface SearchServices {
   readonly provider?: SearchProvider;
   readonly webSearch?: WebSearchService;
   readonly availability?: Availability;
+  /** Present when at least one metered provider is enabled by configuration. */
+  readonly meter?: Meter;
 }
 
 export interface SearchServiceOverrides {
@@ -525,6 +554,11 @@ export interface SearchServiceOverrides {
   readonly fetchFn?: typeof fetch;
   readonly now?: () => number;
   readonly candidatePolicy?: CandidatePolicy;
+  /** Metered providers (tests): a temporary ledger, loopback base URLs and a fetch seam. */
+  readonly ledger?: UsageLedger;
+  readonly pricing?: PricingLoad;
+  readonly meterBaseUrls?: Partial<Record<MeteredProviderName, string>>;
+  readonly meterFetchFn?: typeof fetch;
 }
 
 export function createSearchServices(config: AppConfig, logger: Logger, overrides: SearchServiceOverrides = {}): SearchServices {
@@ -544,10 +578,63 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
       outboundSecrets
     });
   const readiness = createReadiness({ provider, logger, now: overrides.now });
-  const availability = readinessAvailability(readiness);
+
+  // Metered providers: built only when at least one is enabled by configuration. Only then is the
+  // ledger opened (never created).
+  const keys: Partial<Record<MeteredProviderName, string>> = {};
+  for (const name of METERED_PROVIDERS) {
+    const entry = search.metered[name];
+    if (entry.enabled && entry.apiKey) keys[name] = entry.apiKey;
+  }
+
+  let meter: Meter | undefined;
+  const metered: Partial<Record<MeteredProviderName, SearchProvider>> = {};
+  if (Object.keys(keys).length > 0) {
+    const ledger = overrides.ledger ?? openLedger();
+    const health = ledger.health();
+    if (health.state !== 'healthy') {
+      logger.warn('Metered search providers are disabled: usage ledger not usable', { state: health.state, detail: health.detail });
+    }
+
+    const pricing = overrides.pricing ?? loadPricing();
+    if (!pricing.ok) {
+      logger.error('Metered search providers are disabled: pricing file invalid', { detail: pricing.detail });
+    }
+
+    meter = createMeter({
+      ledger,
+      pricing,
+      keys,
+      allowances: {
+        brave: search.metered.brave.allowance,
+        exa: search.metered.exa.allowance,
+        tavily: search.metered.tavily.allowance
+      },
+      dailyFraction: search.meteredDailyFraction,
+      logger,
+      ...(overrides.meterFetchFn ? { fetchFn: overrides.meterFetchFn } : {}),
+      ...(overrides.meterBaseUrls ? { baseUrls: overrides.meterBaseUrls } : {}),
+      ...(overrides.now ? { now: overrides.now } : {}),
+      outboundSecrets
+    });
+    if (keys.brave) metered.brave = createBraveProvider({ meter, now: overrides.now });
+    if (keys.exa) metered.exa = createExaProvider({ meter, logger, now: overrides.now });
+    if (keys.tavily) metered.tavily = createTavilyProvider({ meter, now: overrides.now });
+  }
+
+  const availability = routedAvailability(readiness, meter);
+  const executor = createRoutedExecutor({
+    generalOrder: search.generalProviders,
+    searxng: createSearxngExecutor(provider, readiness),
+    readiness,
+    meter,
+    metered,
+    candidatePolicy: overrides.candidatePolicy,
+    now: overrides.now
+  });
   const webSearch = createWebSearchService({
     config: search,
-    executor: createSearxngExecutor(provider, readiness),
+    executor,
     availability,
     logger,
     now: overrides.now,
@@ -555,7 +642,7 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
     outboundSecrets
   });
 
-  return { enabled: true, readiness, provider, webSearch, availability };
+  return { enabled: true, readiness, provider, webSearch, availability, ...(meter ? { meter } : {}) };
 }
 
 /** Every configured secret value; used by the privacy guard so no key can leave in a query. */

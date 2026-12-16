@@ -51,7 +51,7 @@ test('ledger: the production path is fixed and refused under the test runner', (
   assert.ok(process.env.NODE_TEST_CONTEXT, 'the test runner sets NODE_TEST_CONTEXT');
   assert.throws(() => openLedger(), /may not be opened from the test runner/);
   assert.throws(() => initLedger(), /may not be opened from the test runner/);
-  assert.equal(defaultLedgerPaths().db, path.join(os.homedir(), '.local', 'state', 'web-fetch-mcp', 'search-usage.sqlite'));
+  assert.equal(defaultLedgerPaths().db, path.join(os.userInfo().homedir, '.local', 'state', 'web-fetch-mcp', 'search-usage.sqlite'));
 });
 
 test('ledger: init creates owner-only files and refuses to replace them; missing → ledger_missing', () => {

@@ -98,7 +98,9 @@ export interface LedgerPaths {
 }
 
 export function defaultLedgerPaths(): LedgerPaths {
-  const dir = path.join(os.homedir(), '.local', 'state', 'web-fetch-mcp');
+  // The account's home directory from the user database, not $HOME: changing an environment variable
+  // must not silently select a second ledger (a second budget).
+  const dir = path.join(os.userInfo().homedir, '.local', 'state', 'web-fetch-mcp');
   return { dir, db: path.join(dir, 'search-usage.sqlite'), marker: path.join(dir, 'ledger.id') };
 }
 
