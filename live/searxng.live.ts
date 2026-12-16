@@ -222,3 +222,51 @@ test('upstream: each enabled engine answers a fixed query (informational, never 
     await new Promise((resolve) => setTimeout(resolve, 1_000));
   }
 });
+
+test('end-to-end: web_search discovery through the MCP endpoint against this SearXNG', async (t) => {
+  if (verdicts.deployment !== 'pass' || verdicts.contract !== 'pass') {
+    t.skip('deployment or contract check failed');
+    return;
+  }
+
+  const { createApp } = await import('../src/app.js');
+  const { loadConfig } = await import('../src/config.js');
+  const { createLogger } = await import('../src/utils/logger.js');
+  const config = loadConfig({
+    HOST: '127.0.0.1',
+    PORT: '0',
+    LOG_LEVEL: 'error',
+    RESOURCE_STORE_DIR: path.join(os.tmpdir(), 'wfm-live-resources'),
+    WEB_SEARCH_ENABLED: 'true',
+    SEARXNG_BASE_URL: BASE.origin
+  });
+  const app = createApp(config, { logger: createLogger('error') });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  try {
+    const call = async (method: string, params?: unknown) => {
+      const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, ...(params ? { params } : {}) })
+      });
+      return (await res.json()) as { result: any };
+    };
+    const tools = (await call('tools/list')).result.tools.map((tool: { name: string }) => tool.name);
+    assert.ok(tools.includes('web_search'), 'web_search is listed while SearXNG is ready');
+    const result = (await call('tools/call', { name: 'web_search', arguments: { query: 'node fs readFile', mode: 'discovery' } })).result;
+    assert.notEqual(result.isError, true, result.content?.[0]?.text);
+    const out = result.structuredContent;
+    assert.equal(out.ok, true);
+    if (out.status === 'no_results') {
+      verdicts.upstream.push('end-to-end query returned no results');
+      return;
+    }
+    assert.ok(out.sources.length > 0);
+    assert.ok(out.budget.estimated <= out.budget.limit);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

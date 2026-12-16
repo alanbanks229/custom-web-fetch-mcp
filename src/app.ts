@@ -15,6 +15,7 @@ import { createResourceReadService } from './services/resource-read.js';
 import type { LocatedResource, ResourceStore } from './services/resource-store.js';
 import { assertResourceId, createResourceStore } from './services/resource-store.js';
 import type { WebFetchService } from './services/web-fetch.js';
+import { createSearchServices, type SearchServices } from './search/web-search.js';
 import { createWebFetchService } from './services/web-fetch.js';
 import type { Logger } from './utils/logger.js';
 import { createLogger } from './utils/logger.js';
@@ -25,6 +26,8 @@ export interface AppDependencies {
   readonly webFetch?: WebFetchService;
   readonly resourceStore?: ResourceStore;
   readonly download?: DownloadService;
+  /** The web search bundle. Built once here when absent and search is enabled. */
+  readonly search?: SearchServices;
 }
 
 export function createAppResourceStore(
@@ -43,6 +46,8 @@ export function createApp(config: AppConfig, dependencies: AppDependencies = {})
   const resourceStore = dependencies.resourceStore ?? createAppResourceStore(config);
   const download = dependencies.download ?? createDownloadService(config, logger, resourceStore);
   const resourceRead = createResourceReadService(config, logger, resourceStore);
+  const search: SearchServices =
+    dependencies.search ?? (config.search?.enabled ? createSearchServices(config, logger) : { enabled: false });
   const rateLimiter = new RateLimiter(config.rateLimitWindowMs, config.rateLimitMax);
   // Separate bucket: MCP polling while a transfer runs must not 429 the
   // client's curl, and vice versa.
@@ -85,11 +90,22 @@ export function createApp(config: AppConfig, dependencies: AppDependencies = {})
       sessionIdGenerator: undefined,
       enableJsonResponse: true
     });
+    // Tool registration is decided per request (02 — Tool registration, per request): web_search is
+    // listed only when a search route is usable, but stays callable so a stale client gets a typed error.
+    let offerSearch = false;
+    if (search.enabled && search.webSearch && search.availability) {
+      if (bodyHasMethod(req.body, 'tools/list')) {
+        offerSearch = (await search.availability.check({ forceProbe: false })).available;
+      } else {
+        offerSearch = true;
+      }
+    }
+
     const server = createMcpServer(
       config,
       logger,
-      { webFetch, download, resourceRead },
-      { publicBaseUrl: resolvePublicBaseUrl(req, config) }
+      { webFetch, download, resourceRead, ...(offerSearch ? { webSearch: search.webSearch } : {}) },
+      { publicBaseUrl: resolvePublicBaseUrl(req, config), clientIp: getClientIp(req) }
     );
 
     const cleanup = once(async () => {
@@ -354,6 +370,14 @@ function enforceRateLimit(
  */
 function getClientIp(req: Request): string {
   return req.socket.remoteAddress || 'unknown';
+}
+
+/** True when the JSON-RPC body (a single message or a batch) contains the given method. */
+export function bodyHasMethod(body: unknown, method: string): boolean {
+  const messages = Array.isArray(body) ? body : [body];
+  return messages.some(
+    (message) => typeof message === 'object' && message !== null && (message as { method?: unknown }).method === method
+  );
 }
 
 function jsonRpcError(code: number, message: string): Record<string, unknown> {

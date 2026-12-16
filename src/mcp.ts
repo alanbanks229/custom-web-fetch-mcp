@@ -9,6 +9,13 @@ import { WebFetchError, toWebFetchError } from './services/errors.js';
 import type { ResourceReadService } from './services/resource-read.js';
 import type { ResourceMetadata } from './services/resource-store.js';
 import type { WebFetchService } from './services/web-fetch.js';
+import {
+  WEB_SEARCH_ANNOTATIONS,
+  WEB_SEARCH_DESCRIPTION,
+  webSearchInputSchema,
+  webSearchOutputSchema
+} from './search/contract.js';
+import { toSearchToolError, type WebSearchService } from './search/web-search.js';
 
 const webFetchOutputSchema = z.object({
   ok: z.literal(true),
@@ -116,11 +123,15 @@ export interface McpServices {
   readonly webFetch: WebFetchService;
   readonly download: DownloadService;
   readonly resourceRead: ResourceReadService;
+  /** Present only when web_search should be registered for this request. */
+  readonly webSearch?: WebSearchService;
 }
 
 export interface McpRequestContext {
   /** Origin (plus any path prefix) the calling client reaches this server at. */
   readonly publicBaseUrl: string;
+  /** TCP peer address of the caller (per-client search limits). */
+  readonly clientIp?: string;
 }
 
 export function createMcpServer(
@@ -389,6 +400,37 @@ export function createMcpServer(
       }
     }
   );
+
+  const webSearch = services.webSearch;
+  if (webSearch) {
+    server.registerTool(
+      'web_search',
+      {
+        title: 'Web Search',
+        description: WEB_SEARCH_DESCRIPTION,
+        inputSchema: webSearchInputSchema,
+        outputSchema: webSearchOutputSchema,
+        annotations: WEB_SEARCH_ANNOTATIONS
+      },
+      async (input, extra) => {
+        try {
+          const result = await webSearch(input, { signal: extra.signal, clientIp: context.clientIp ?? 'unknown' });
+          return {
+            content: [{ type: 'text' as const, text: JSON.stringify(result) }],
+            structuredContent: result
+          };
+        } catch (error) {
+          const searchError = toSearchToolError(error);
+          logger.warn('web_search failed', { type: searchError.type, retryable: searchError.retryable, ...searchError.info });
+          // Errors carry text only: SDK 1.x clients validate structuredContent even on errors (R9).
+          return {
+            content: [{ type: 'text' as const, text: JSON.stringify(searchError.toJSON()) }],
+            isError: true
+          };
+        }
+      }
+    );
+  }
 
   return server;
 }

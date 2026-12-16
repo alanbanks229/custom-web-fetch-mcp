@@ -339,6 +339,23 @@ function toSource(candidate: RankedCandidate, index: number): WebSearchSource {
   };
 }
 
+/** Any failure → a typed tool error. Unknown errors never leak their message (it may hold URLs). */
+export function toSearchToolError(error: unknown): SearchToolError {
+  if (error instanceof SearchToolError) {
+    return error;
+  }
+
+  if (error instanceof WebFetchError) {
+    return new SearchToolError(error.type, error.message, false);
+  }
+
+  if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
+    return new SearchToolError('ABORTED', 'The search was cancelled.', true);
+  }
+
+  return new SearchToolError('SEARCH_PROVIDER_ERROR', 'The search failed unexpectedly.', true, { kind: 'internal' });
+}
+
 export function unavailableError(state: string, reason?: string): SearchToolError {
   const message =
     reason === 'budget_exhausted'
