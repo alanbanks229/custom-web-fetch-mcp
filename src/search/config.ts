@@ -62,6 +62,8 @@ export interface EnabledSearchConfig {
   readonly metered: Readonly<Record<MeteredProviderName, MeteredProviderConfig>>;
   /** Optional, `usage:read` only. Used by `search:usage --reconcile`, never by the server. */
   readonly braveAdminApiKey?: string;
+  /** Every provider key value present in the environment, enabled or not: the privacy guard refuses them in queries. */
+  readonly outboundSecrets: readonly string[];
 }
 
 export type SearchConfig = { readonly enabled: false; readonly reason?: string } | EnabledSearchConfig;
@@ -108,7 +110,10 @@ export function loadSearchConfig(env: NodeJS.ProcessEnv): SearchConfig {
       generalProviders: parseGeneralProviders(env.WEB_SEARCH_GENERAL_PROVIDERS),
       meteredDailyFraction: parseFraction(env.WEB_SEARCH_METERED_DAILY_FRACTION, 0.1, 'WEB_SEARCH_METERED_DAILY_FRACTION'),
       metered,
-      ...(braveAdminApiKey ? { braveAdminApiKey } : {})
+      ...(braveAdminApiKey ? { braveAdminApiKey } : {}),
+      outboundSecrets: ['BRAVE_SEARCH_API_KEY', 'EXA_API_KEY', 'TAVILY_API_KEY', 'BRAVE_ADMIN_API_KEY']
+        .map((name) => env[name]?.trim() ?? '')
+        .filter((value) => value.length >= 8)
     };
   } catch (error) {
     if (error instanceof SearchConfigError) {

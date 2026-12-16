@@ -184,3 +184,8 @@ test('search config: reasons never contain a key value', () => {
   });
   assert.doesNotMatch(JSON.stringify([config.metered.brave, config.metered.exa]), new RegExp(secret));
 });
+
+test('search config: every provider key present is a privacy-guard secret, enabled or not', () => {
+  const config = enabled({ ...LOOPBACK, EXA_API_KEY: 'synthetic-exa-0001', TAVILY_API_KEY: 'tvly-synthetic-0002', BRAVE_ADMIN_API_KEY: 'bsk_synthetic_0003' });
+  assert.deepEqual([...config.outboundSecrets].sort(), ['bsk_synthetic_0003', 'synthetic-exa-0001', 'tvly-synthetic-0002']);
+});

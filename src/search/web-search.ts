@@ -560,10 +560,9 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
 
 /** Every configured secret value; used by the privacy guard so no key can leave in a query. */
 export function collectSecrets(config: AppConfig): string[] {
-  const values = [config.apiKey, config.hfToken];
+  const values: Array<string | undefined> = [config.apiKey, config.hfToken];
   if (config.search?.enabled) {
-    for (const provider of Object.values(config.search.metered)) values.push(provider.apiKey);
-    values.push(config.search.braveAdminApiKey);
+    values.push(...config.search.outboundSecrets);
   }
 
   return values.filter((value): value is string => typeof value === 'string' && value.length >= 8);

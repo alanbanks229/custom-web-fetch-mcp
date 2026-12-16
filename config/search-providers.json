@@ -1,0 +1,45 @@
+{
+  "verifiedOn": "2026-12-16",
+  "note": "Trusted pricing for credit-metered search providers. Amounts are integers: usd_micros (1/1,000,000 USD) or credits. Only the owner changes this file, and only after re-checking the official pages listed in sources. Changing verifiedOn is part of clearing an unexpected_cost or pricing block (see docs/web-search/10-metered-providers.md).",
+  "safetyFraction": 0.9,
+  "providers": {
+    "brave": {
+      "unit": "usd_micros",
+      "requestPrice": 5000,
+      "includedResults": 20,
+      "extraResultPrice": 0,
+      "freeAllowance": 5000000,
+      "sources": [
+        "https://api-dashboard.search.brave.com/documentation/pricing",
+        "https://api-dashboard.search.brave.com/documentation/guides/rate-limiting",
+        "https://api-dashboard.search.brave.com/documentation/resources/help-feedback"
+      ]
+    },
+    "exa": {
+      "unit": "usd_micros",
+      "requestPrice": 4000,
+      "includedResults": 10,
+      "extraResultPrice": 1000,
+      "freeAllowance": 10000000,
+      "highlightsBilling": "unverified",
+      "worstCaseHighlightPagePrice": 1000,
+      "sources": [
+        "https://exa.ai/pricing/",
+        "https://exa.ai/docs/reference/search",
+        "https://exa.ai/docs/admin/billing.md"
+      ]
+    },
+    "tavily": {
+      "unit": "credits",
+      "requestPrice": 1,
+      "includedResults": 20,
+      "extraResultPrice": 0,
+      "freeAllowance": 1000,
+      "sources": [
+        "https://www.tavily.com/pricing",
+        "https://docs.tavily.com/documentation/api-credits",
+        "https://help.tavily.com/articles/8298987937-billing-credits-usage-limits"
+      ]
+    }
+  }
+}
