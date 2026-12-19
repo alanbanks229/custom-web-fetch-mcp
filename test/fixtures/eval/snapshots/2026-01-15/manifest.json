@@ -1,0 +1,69 @@
+{
+  "format": 1,
+  "date": "2026-01-15",
+  "startedAt": "2026-01-15T10:00:00.000Z",
+  "code": {
+    "commit": "fixture",
+    "dirty": false
+  },
+  "tasksFileSha256": null,
+  "options": {
+    "split": "all",
+    "only": [],
+    "maxPages": 8,
+    "pauseMs": 0,
+    "retryDelayMs": 0
+  },
+  "provider": "searxng",
+  "meteredProviders": "excluded",
+  "braveResults": "excluded",
+  "searxng": {
+    "version": "2026.1.1-test",
+    "engines": [
+      {
+        "name": "duckduckgo",
+        "categories": [
+          "general"
+        ],
+        "enabled": true
+      },
+      {
+        "name": "startpage",
+        "categories": [
+          "general"
+        ],
+        "enabled": true
+      },
+      {
+        "name": "google",
+        "categories": [
+          "general"
+        ],
+        "enabled": true
+      }
+    ]
+  },
+  "endedAt": "2026-01-15T10:00:00.000Z",
+  "tasks": [
+    {
+      "id": "FX-1",
+      "split": "dev",
+      "status": "ok"
+    },
+    {
+      "id": "FX-2",
+      "split": "heldout",
+      "status": "ok"
+    },
+    {
+      "id": "FX-3",
+      "split": "heldout",
+      "status": "engine_failure"
+    },
+    {
+      "id": "FX-4",
+      "split": "dev",
+      "status": "ok"
+    }
+  ]
+}

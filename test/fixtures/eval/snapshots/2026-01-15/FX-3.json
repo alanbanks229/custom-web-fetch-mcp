@@ -1,0 +1,106 @@
+{
+  "format": 1,
+  "id": "FX-3",
+  "category": "troubleshooting",
+  "split": "heldout",
+  "query": "sprocket error ESPROCKET",
+  "args": {},
+  "input": {
+    "query": "sprocket error ESPROCKET",
+    "mode": "balanced",
+    "maxPages": 8,
+    "category": "general"
+  },
+  "status": "engine_failure",
+  "attempts": [
+    {
+      "startedAt": "2026-01-15T10:00:00.000Z",
+      "ms": 1,
+      "candidates": 0,
+      "unresponsive": 2
+    },
+    {
+      "startedAt": "2026-01-15T10:00:00.000Z",
+      "ms": 1,
+      "candidates": 0,
+      "unresponsive": 2
+    }
+  ],
+  "provider": [
+    {
+      "queryIndex": 0,
+      "query": "sprocket error ESPROCKET",
+      "category": "general",
+      "startedAt": "2026-01-15T10:00:00.000Z",
+      "ms": 1,
+      "ok": true,
+      "received": 0,
+      "droppedBrave": 0,
+      "enginesResponded": [],
+      "enginesUnresponsive": [
+        {
+          "engine": "duckduckgo",
+          "reason": "timeout"
+        },
+        {
+          "engine": "startpage",
+          "reason": "captcha"
+        }
+      ],
+      "timeRangeApplied": false,
+      "candidates": []
+    }
+  ],
+  "documents": [],
+  "droppedBrave": 0,
+  "enginesAnswered": [],
+  "enginesUnresponsive": [
+    {
+      "engine": "duckduckgo",
+      "reason": "timeout"
+    },
+    {
+      "engine": "startpage",
+      "reason": "captcha"
+    }
+  ],
+  "live": {
+    "status": "no_results",
+    "diagnostics": {
+      "ranking": "none",
+      "engines": {
+        "unresponsive": [
+          {
+            "engine": "duckduckgo",
+            "reason": "timeout"
+          },
+          {
+            "engine": "startpage",
+            "reason": "captcha"
+          }
+        ]
+      },
+      "counts": {
+        "candidates": 0,
+        "pagesAttempted": 0,
+        "pagesFetched": 0,
+        "passages": 0,
+        "sourcesWithEvidence": 0
+      },
+      "notes": [
+        "No results. 2 search engines did not respond, so this may not mean nothing exists. Try alternateQueries or retry later."
+      ],
+      "elapsedMs": 0
+    },
+    "budget": {
+      "limit": 2500,
+      "estimated": 220,
+      "basis": "mode_default",
+      "omittedPassages": 0
+    },
+    "sources": []
+  },
+  "timings": {
+    "totalMs": 2
+  }
+}

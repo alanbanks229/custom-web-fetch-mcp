@@ -1,0 +1,240 @@
+{
+  "format": 1,
+  "id": "FX-1",
+  "category": "software_docs",
+  "split": "dev",
+  "query": "widget frobnicate default timeout",
+  "args": {},
+  "input": {
+    "query": "widget frobnicate default timeout",
+    "mode": "balanced",
+    "maxPages": 8,
+    "category": "general"
+  },
+  "status": "ok",
+  "attempts": [
+    {
+      "startedAt": "2026-01-15T10:00:00.000Z",
+      "ms": 1,
+      "candidates": 3,
+      "unresponsive": 1
+    }
+  ],
+  "provider": [
+    {
+      "queryIndex": 0,
+      "query": "widget frobnicate default timeout",
+      "category": "general",
+      "startedAt": "2026-01-15T10:00:00.000Z",
+      "ms": 1,
+      "ok": true,
+      "received": 4,
+      "droppedBrave": 1,
+      "enginesResponded": [
+        "duckduckgo",
+        "startpage",
+        "brave"
+      ],
+      "enginesUnresponsive": [
+        {
+          "engine": "google",
+          "reason": "captcha"
+        }
+      ],
+      "timeRangeApplied": false,
+      "candidates": [
+        {
+          "url": "https://docs.example.org/widget",
+          "title": "Widget reference",
+          "snippet": "Reference for the widget API.",
+          "engines": [
+            "duckduckgo",
+            "startpage"
+          ],
+          "positions": [
+            1
+          ],
+          "category": "general",
+          "queryIndex": 0,
+          "provider": "searxng",
+          "retrievedAt": "2026-01-15T10:00:00.000Z"
+        },
+        {
+          "url": "https://blog.example.net/widget-tips",
+          "title": "Widget tips",
+          "snippet": "Tips for frobnicate.",
+          "engines": [
+            "duckduckgo"
+          ],
+          "positions": [
+            2
+          ],
+          "category": "general",
+          "queryIndex": 0,
+          "provider": "searxng",
+          "retrievedAt": "2026-01-15T10:00:00.000Z"
+        },
+        {
+          "url": "https://forum.example.com/t/frobnicate",
+          "title": "Frobnicate thread",
+          "snippet": "A thread.",
+          "engines": [
+            "startpage",
+            "brave"
+          ],
+          "positions": [
+            3
+          ],
+          "category": "general",
+          "queryIndex": 0,
+          "provider": "searxng",
+          "retrievedAt": "2026-01-15T10:00:00.000Z"
+        }
+      ]
+    }
+  ],
+  "documents": [
+    {
+      "url": "https://blog.example.net/widget-tips",
+      "order": 0,
+      "startedAt": "2026-01-15T10:00:00.000Z",
+      "ms": 1,
+      "ok": true,
+      "document": {
+        "requestedUrl": "https://blog.example.net/widget-tips",
+        "finalUrl": "https://blog.example.net/widget-tips",
+        "title": "Widget tips",
+        "markdown": "# Widget tips\n\nParagraph 1 about widget frobnicate tips. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 2 about widget frobnicate tips. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 3 about widget frobnicate tips. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 4 about widget frobnicate tips. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 5 about widget frobnicate tips. It describes background material, history and unrelated configuration details that do not state the answer.\n\nSome people say the frobnicate timeout can be tuned, without saying what the default is.",
+        "contentType": "text/html",
+        "contentKind": "html",
+        "statusCode": 200,
+        "fetchedAt": "2026-01-15T10:00:01.000Z",
+        "contentBytes": 1716,
+        "metadata": {},
+        "truncated": false,
+        "quality": {
+          "chars": 858,
+          "thin": false
+        },
+        "timings": {
+          "fetchMs": 3,
+          "convertMs": 1
+        }
+      }
+    },
+    {
+      "url": "https://docs.example.org/widget",
+      "order": 1,
+      "startedAt": "2026-01-15T10:00:00.000Z",
+      "ms": 1,
+      "ok": true,
+      "document": {
+        "requestedUrl": "https://docs.example.org/widget",
+        "finalUrl": "https://docs.example.org/widget",
+        "title": "Widget",
+        "markdown": "# Widget\n\nHome\nGuides\nReference\nWidget\nTimeout\nFrobnicate\nCommunity\nBlog\n\n## Overview\n\nParagraph 1 about the widget. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 2 about the widget. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 3 about the widget. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 4 about the widget. It describes background material, history and unrelated configuration details that do not state the answer.\n\n## Timeouts\n\nThe widget frobnicate call has a default timeout of 30 seconds; pass timeoutMs to change it.\n\n## Other\n\nParagraph 1 about widget internals. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 2 about widget internals. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 3 about widget internals. It describes background material, history and unrelated configuration details that do not state the answer.",
+        "contentType": "text/html",
+        "contentKind": "html",
+        "statusCode": 200,
+        "fetchedAt": "2026-01-15T10:00:01.000Z",
+        "contentBytes": 2386,
+        "metadata": {},
+        "truncated": false,
+        "quality": {
+          "chars": 1193,
+          "thin": false
+        },
+        "timings": {
+          "fetchMs": 3,
+          "convertMs": 1
+        }
+      }
+    },
+    {
+      "url": "https://forum.example.com/t/frobnicate",
+      "order": 2,
+      "startedAt": "2026-01-15T10:00:00.000Z",
+      "ms": 1,
+      "ok": true,
+      "document": {
+        "requestedUrl": "https://forum.example.com/t/frobnicate",
+        "finalUrl": "https://forum.example.com/t/frobnicate",
+        "title": "Thread",
+        "markdown": "# Thread\n\nParagraph 1 about a forum thread on frobnicate. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 2 about a forum thread on frobnicate. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 3 about a forum thread on frobnicate. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 4 about a forum thread on frobnicate. It describes background material, history and unrelated configuration details that do not state the answer.",
+        "contentType": "text/html",
+        "contentKind": "html",
+        "statusCode": 200,
+        "fetchedAt": "2026-01-15T10:00:01.000Z",
+        "contentBytes": 1272,
+        "metadata": {},
+        "truncated": false,
+        "quality": {
+          "chars": 636,
+          "thin": false
+        },
+        "timings": {
+          "fetchMs": 3,
+          "convertMs": 1
+        }
+      }
+    }
+  ],
+  "droppedBrave": 1,
+  "enginesAnswered": [
+    "brave",
+    "duckduckgo",
+    "startpage"
+  ],
+  "enginesUnresponsive": [
+    {
+      "engine": "google",
+      "reason": "captcha"
+    }
+  ],
+  "live": {
+    "status": "ok",
+    "diagnostics": {
+      "ranking": "lexical",
+      "engines": {
+        "unresponsive": [
+          {
+            "engine": "google",
+            "reason": "captcha"
+          }
+        ]
+      },
+      "counts": {
+        "candidates": 3,
+        "pagesAttempted": 3,
+        "pagesFetched": 3,
+        "passages": 6,
+        "sourcesWithEvidence": 3
+      },
+      "notes": [],
+      "elapsedMs": 8
+    },
+    "budget": {
+      "limit": 2500,
+      "estimated": 1159,
+      "basis": "mode_default",
+      "omittedPassages": 0
+    },
+    "sources": [
+      {
+        "url": "https://docs.example.org/widget",
+        "retrieval": "fetched"
+      },
+      {
+        "url": "https://blog.example.net/widget-tips",
+        "retrieval": "fetched"
+      },
+      {
+        "url": "https://forum.example.com/t/frobnicate",
+        "retrieval": "fetched"
+      }
+    ]
+  },
+  "timings": {
+    "totalMs": 2
+  }
+}

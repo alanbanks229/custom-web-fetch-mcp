@@ -1,0 +1,202 @@
+{
+  "format": 1,
+  "id": "FX-2",
+  "category": "software_docs",
+  "split": "heldout",
+  "query": "gadget default port",
+  "args": {},
+  "input": {
+    "query": "gadget default port",
+    "mode": "balanced",
+    "maxPages": 8,
+    "category": "general"
+  },
+  "status": "ok",
+  "attempts": [
+    {
+      "startedAt": "2026-01-15T10:00:00.000Z",
+      "ms": 1,
+      "candidates": 3,
+      "unresponsive": 0
+    }
+  ],
+  "provider": [
+    {
+      "queryIndex": 0,
+      "query": "gadget default port",
+      "category": "general",
+      "startedAt": "2026-01-15T10:00:00.000Z",
+      "ms": 1,
+      "ok": true,
+      "received": 3,
+      "droppedBrave": 0,
+      "enginesResponded": [
+        "duckduckgo",
+        "startpage"
+      ],
+      "enginesUnresponsive": [],
+      "timeRangeApplied": false,
+      "candidates": [
+        {
+          "url": "https://mirror.example.com/gadget",
+          "title": "Gadget mirror",
+          "snippet": "Mirror of the gadget docs.",
+          "engines": [
+            "duckduckgo"
+          ],
+          "positions": [
+            1
+          ],
+          "category": "general",
+          "queryIndex": 0,
+          "provider": "searxng",
+          "retrievedAt": "2026-01-15T10:00:00.000Z"
+        },
+        {
+          "url": "https://wiki.example.net/gadget",
+          "title": "Gadget wiki",
+          "snippet": "History of gadget.",
+          "engines": [
+            "duckduckgo"
+          ],
+          "positions": [
+            2
+          ],
+          "category": "general",
+          "queryIndex": 0,
+          "provider": "searxng",
+          "retrievedAt": "2026-01-15T10:00:00.000Z"
+        },
+        {
+          "url": "https://docs.example.org/gadget",
+          "title": "Gadget docs",
+          "snippet": "Install and configure gadget.",
+          "engines": [
+            "startpage"
+          ],
+          "positions": [
+            3
+          ],
+          "category": "general",
+          "queryIndex": 0,
+          "provider": "searxng",
+          "retrievedAt": "2026-01-15T10:00:00.000Z"
+        }
+      ]
+    }
+  ],
+  "documents": [
+    {
+      "url": "https://mirror.example.com/gadget",
+      "order": 0,
+      "startedAt": "2026-01-15T10:00:00.000Z",
+      "ms": 1,
+      "ok": false,
+      "failure": "http_403"
+    },
+    {
+      "url": "https://wiki.example.net/gadget",
+      "order": 1,
+      "startedAt": "2026-01-15T10:00:00.000Z",
+      "ms": 1,
+      "ok": true,
+      "document": {
+        "requestedUrl": "https://wiki.example.net/gadget",
+        "finalUrl": "https://wiki.example.net/gadget",
+        "title": "Gadget (wiki)",
+        "markdown": "# Gadget (wiki)\n\nParagraph 1 about the gadget project history. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 2 about the gadget project history. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 3 about the gadget project history. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 4 about the gadget project history. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 5 about the gadget project history. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 6 about the gadget project history. It describes background material, history and unrelated configuration details that do not state the answer.",
+        "contentType": "text/html",
+        "contentKind": "html",
+        "statusCode": 200,
+        "fetchedAt": "2026-01-15T10:00:01.000Z",
+        "contentBytes": 1890,
+        "metadata": {},
+        "truncated": false,
+        "quality": {
+          "chars": 945,
+          "thin": false
+        },
+        "timings": {
+          "fetchMs": 3,
+          "convertMs": 1
+        }
+      }
+    },
+    {
+      "url": "https://docs.example.org/gadget",
+      "order": 2,
+      "startedAt": "2026-01-15T10:00:00.000Z",
+      "ms": 1,
+      "ok": true,
+      "document": {
+        "requestedUrl": "https://docs.example.org/gadget",
+        "finalUrl": "https://docs.example.org/gadget",
+        "title": "Gadget",
+        "markdown": "# Gadget\n\n## Install\n\nParagraph 1 about gadget installation. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 2 about gadget installation. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 3 about gadget installation. It describes background material, history and unrelated configuration details that do not state the answer.\n\n## Ports\n\nBy default the gadget server listens on port 7311 unless GADGET_PORT is set.\n\nParagraph 1 about gadget ports. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 2 about gadget ports. It describes background material, history and unrelated configuration details that do not state the answer.",
+        "contentType": "text/html",
+        "contentKind": "html",
+        "statusCode": 200,
+        "fetchedAt": "2026-01-15T10:00:01.000Z",
+        "contentBytes": 1668,
+        "metadata": {},
+        "truncated": false,
+        "quality": {
+          "chars": 834,
+          "thin": false
+        },
+        "timings": {
+          "fetchMs": 3,
+          "convertMs": 1
+        }
+      }
+    }
+  ],
+  "droppedBrave": 0,
+  "enginesAnswered": [
+    "duckduckgo",
+    "startpage"
+  ],
+  "enginesUnresponsive": [],
+  "live": {
+    "status": "partial",
+    "diagnostics": {
+      "ranking": "lexical",
+      "engines": {
+        "unresponsive": []
+      },
+      "counts": {
+        "candidates": 3,
+        "pagesAttempted": 3,
+        "pagesFetched": 2,
+        "passages": 4,
+        "sourcesWithEvidence": 2
+      },
+      "notes": [],
+      "elapsedMs": 1
+    },
+    "budget": {
+      "limit": 2500,
+      "estimated": 712,
+      "basis": "mode_default",
+      "omittedPassages": 0
+    },
+    "sources": [
+      {
+        "url": "https://docs.example.org/gadget",
+        "retrieval": "fetched"
+      },
+      {
+        "url": "https://wiki.example.net/gadget",
+        "retrieval": "fetched"
+      },
+      {
+        "url": "https://mirror.example.com/gadget",
+        "retrieval": "failed",
+        "failure": "http_403"
+      }
+    ]
+  },
+  "timings": {
+    "totalMs": 2
+  }
+}

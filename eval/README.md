@@ -1,0 +1,58 @@
+# Evaluation harness (M4-T5)
+
+Measures whether each pipeline stage earns its place, on frozen inputs. Not part of `npm test`.
+
+## Run
+
+```sh
+npm run search:up                                   # local SearXNG on 127.0.0.1:3003
+npm run eval:snapshot -- --check                    # all refusal checks, contacts nothing
+npm run eval:snapshot                               # all 48 tasks; or --split dev | --only SD-1,AU-2
+npm run eval:score -- --snapshot 2026-12-20         # default: latest snapshot, budgets 800,2500,6000, split all
+npm run eval:typecheck                              # type-checks eval/ (it is outside the build)
+```
+
+`eval:snapshot` runs the tasks one at a time, 10 s apart, through the normal guarded pipeline (same fetcher, SSRF guard, User-Agent and per-host limits) with `maxPages: 8`. It writes `eval/snapshots/<date>/<id>.json` (provider responses, every page read with 2xx as Markdown plus metadata, failures as codes, timings, engine diagnostics) and `manifest.json` (task ids and splits, SearXNG version and enabled engines, start/end time, code commit). A task with no candidates and unresponsive engines (or a failed search) is retried once at the end of the run, at least 10 minutes later, then marked `engine_failure`. It refuses to start when today's snapshot exists, when `SEARXNG_BASE_URL` (default `http://127.0.0.1:3003`) is not loopback, or when any metered-provider setting is in the environment.
+
+`eval:score` is offline: it replays the snapshot through the real stage functions and writes `eval/reports/<snapshot date>.md` (`-dev`/`-heldout` suffix with `--split`). It refuses while any label is not `frozen` (`--allow-draft` exists for harness checks only).
+
+## SearXNG only, Brave excluded
+
+- The snapshot builds the search service from the SearXNG provider alone: no metered provider, router, meter or usage ledger exists in that process. It never loads `.env`, and it exits before any network activity if a Brave, Exa or Tavily key, flag or allowance variable is set.
+- SearXNG results whose engines are all Brave-derived (name starting with `brave`) are dropped before the pipeline sees them, so those pages are never fetched. Only the dropped count is recorded. Results that another engine also returned are kept.
+- From SearXNG's `/config` only `version` and the enabled engines' names and categories are stored, never the rest (for example `brand.CONTACT_URL`).
+
+## Variants and columns
+
+| Variant | Meaning |
+| --- | --- |
+| A | Search snippets only (discovery packing); a "passage" is a listed source's title + snippet |
+| B | Pages read; each page cut from the top at an equal share of 60% of the budget; one passage per page, in page order |
+| C | Lexical ranking + redundancy-aware evidence selection (the default pipeline) |
+| C0 | C with `NAV_PENALTY` off (navigation-penalty decision) |
+| E | C with plain top-N selection (no redundancy-aware selection) |
+
+D (neural reranking) is added in M5-T3. All variants use the same pages and the same budgets.
+
+- **Search stage** (engine failures counted as misses): source recall (an `expectSources` substring appears in the fused candidate pool), source MRR, unresponsive engines.
+- **Retrieval stage**: pages read ÷ attempted (from the live run), expected source read.
+- **Evidence stage** (engine failures excluded): *answer-bearing* = tasks whose packed result holds a passage matching an answer pattern (`answerMode: "all"`: every pattern matched somewhere); MRR, nDCG@5 and P@5 over the presented passages sorted by rank, binary labels, nDCG's ideal computed from the relevant passages in that list; duplicate rate (pairs with token Jaccard ≥ 0.8); hosts (distinct evidence hosts); estimated tokens (`budget.estimated`); freshness (time-sensitive tasks: share of evidence sources dated inside the `freshness` window, `year` when unset).
+- **Gate G4** at 2,500: C answer-bearing ≥ A + 3 and ≥ B + 3. **Navigation penalty**: keep on only if no task loses its answer and at least as many tasks improve in first answer rank as get worse.
+- Per-category and per-task tables are at 2,500. Per task: first answer-bearing rank per variant (`–` none, `n/a` no pattern).
+
+## Dev and held-out
+
+Each category has one `dev` task (the `-1` task, fixed rule; SD-1 was already used during M4-T4) and two `heldout` tasks. Tune only on dev (`--split dev`). Held-out numbers are looked at only at gates (G4, M5-T3, M6-T5) and never used to choose parameters. Every report shows the splits separately.
+
+## Labels
+
+1. `labelStatus: "draft"` — the planner's labels from doc 07, unverified.
+2. After the first snapshot, check every `expectSources` and `answerPatterns` against the snapshot pages (not pipeline output); fill `answerAtSnapshot` tasks with patterns and `validOn`; record every change in `PROGRESS.md`; the owner reviews.
+3. Set `labelStatus: "frozen"` and commit `M4-T5: freeze evaluation labels`.
+4. Only then run `eval:score`. Any later label change is listed with its reason and every variant is re-scored.
+
+Optional fields: `answerMode`, `answerAtSnapshot`, `validOn`, `timeSensitive`, `sourceTask` (source only), `minHosts`, `senses`/`minSenses` (ambiguous queries), `expectNoAnswer` and `criteria` (judged by hand or in M7-T2).
+
+## Retention
+
+Snapshots are local and git-ignored (`eval/snapshots/`, `eval/answers/`). They contain third-party page text for evaluation only: never commit or share them. Keep at most the two most recent snapshot directories and delete older ones. Reports in `eval/reports/` hold metrics and task ids only and are tracked.

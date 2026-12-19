@@ -1,0 +1,127 @@
+{
+  "format": 1,
+  "id": "FX-4",
+  "category": "troubleshooting",
+  "split": "dev",
+  "query": "sprocket reset command",
+  "args": {},
+  "input": {
+    "query": "sprocket reset command",
+    "mode": "balanced",
+    "maxPages": 8,
+    "category": "general"
+  },
+  "status": "ok",
+  "attempts": [
+    {
+      "startedAt": "2026-01-15T10:00:00.000Z",
+      "ms": 1,
+      "candidates": 1,
+      "unresponsive": 0
+    }
+  ],
+  "provider": [
+    {
+      "queryIndex": 0,
+      "query": "sprocket reset command",
+      "category": "general",
+      "startedAt": "2026-01-15T10:00:00.000Z",
+      "ms": 1,
+      "ok": true,
+      "received": 1,
+      "droppedBrave": 0,
+      "enginesResponded": [
+        "duckduckgo"
+      ],
+      "enginesUnresponsive": [],
+      "timeRangeApplied": false,
+      "candidates": [
+        {
+          "url": "https://sprocket.example.org/faq",
+          "title": "Sprocket FAQ",
+          "snippet": "To reset, run sprocket reset --hard from the project directory.",
+          "engines": [
+            "duckduckgo"
+          ],
+          "positions": [
+            1
+          ],
+          "category": "general",
+          "queryIndex": 0,
+          "provider": "searxng",
+          "retrievedAt": "2026-01-15T10:00:00.000Z"
+        }
+      ]
+    }
+  ],
+  "documents": [
+    {
+      "url": "https://sprocket.example.org/faq",
+      "order": 0,
+      "startedAt": "2026-01-15T10:00:00.000Z",
+      "ms": 1,
+      "ok": true,
+      "document": {
+        "requestedUrl": "https://sprocket.example.org/faq",
+        "finalUrl": "https://sprocket.example.org/faq",
+        "title": "FAQ",
+        "markdown": "# FAQ\n\nParagraph 1 about sprocket questions. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 2 about sprocket questions. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 3 about sprocket questions. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 4 about sprocket questions. It describes background material, history and unrelated configuration details that do not state the answer.\n\nParagraph 5 about sprocket questions. It describes background material, history and unrelated configuration details that do not state the answer.",
+        "contentType": "text/html",
+        "contentKind": "html",
+        "statusCode": 200,
+        "fetchedAt": "2026-01-15T10:00:01.000Z",
+        "contentBytes": 1480,
+        "metadata": {},
+        "truncated": false,
+        "quality": {
+          "chars": 740,
+          "thin": false
+        },
+        "timings": {
+          "fetchMs": 3,
+          "convertMs": 1
+        }
+      }
+    }
+  ],
+  "droppedBrave": 0,
+  "enginesAnswered": [
+    "duckduckgo"
+  ],
+  "enginesUnresponsive": [],
+  "live": {
+    "status": "ok",
+    "diagnostics": {
+      "ranking": "lexical",
+      "engines": {
+        "unresponsive": []
+      },
+      "counts": {
+        "candidates": 1,
+        "pagesAttempted": 1,
+        "pagesFetched": 1,
+        "passages": 1,
+        "sourcesWithEvidence": 1
+      },
+      "notes": [
+        "Few results. Consider alternateQueries with different wording."
+      ],
+      "elapsedMs": 1
+    },
+    "budget": {
+      "limit": 2500,
+      "estimated": 500,
+      "basis": "mode_default",
+      "omittedPassages": 0
+    },
+    "sources": [
+      {
+        "url": "https://sprocket.example.org/faq",
+        "retrieval": "fetched"
+      }
+    ]
+  },
+  "timings": {
+    "totalMs": 2
+  }
+}
