@@ -70,13 +70,27 @@ export interface TavilyUsage {
   readonly paygoLimit?: number;
   readonly keyUsage?: number;
   readonly keyLimit?: number | null;
-  /** True only when both pay-as-you-go fields are present numbers equal to 0 and the plan limit is ≤ 1,000. */
+  /**
+   * True only on one of two exact shapes (see `paygoBasis`), with a valid plan limit (integer 1–1,000) and
+   * `paygo_usage` present and exactly 0. Anything else (missing fields, strings, positive values) is false.
+   */
   readonly paygoConfirmedOff: boolean;
+  /**
+   * Which shape confirmed pay-as-you-go off:
+   * - `zero_limit`: `paygo_limit` is the number 0.
+   * - `null_limit_researcher`: `paygo_limit` is explicitly present and null, on the free "Researcher" plan
+   *   (owner-approved amendment 2026-12-19). The CLI also requires an owner attestation in the ledger
+   *   before it records this shape as confirmation.
+   */
+  readonly paygoBasis?: 'zero_limit' | 'null_limit_researcher';
 }
 
+/** The free plan name, as returned by GET /usage (`account.current_plan`); matched exactly. */
+export const TAVILY_FREE_PLAN = 'Researcher';
+
 /**
- * Parses GET https://api.tavily.com/usage. Accepts only present numeric fields; an absent or ambiguous
- * pay-as-you-go field is never read as "disabled".
+ * Parses GET https://api.tavily.com/usage. Accepts only present numeric fields; an absent pay-as-you-go
+ * field is never read as "disabled", and an explicit null is accepted only on the free Researcher plan.
  */
 export function parseTavilyUsage(json: unknown): TavilyUsage {
   const record = json && typeof json === 'object' ? (json as Record<string, unknown>) : {};
@@ -92,7 +106,16 @@ export function parseTavilyUsage(json: unknown): TavilyUsage {
     ...(num(key.usage) !== undefined ? { keyUsage: num(key.usage) } : {}),
     ...(key.limit === null ? { keyLimit: null } : num(key.limit) !== undefined ? { keyLimit: num(key.limit) } : {})
   };
-  const paygoConfirmedOff =
-    usage.paygoLimit === 0 && usage.paygoUsage === 0 && usage.planLimit !== undefined && usage.planLimit <= 1_000;
-  return { ...usage, paygoConfirmedOff };
+  const planLimitValid = Number.isInteger(usage.planLimit) && (usage.planLimit as number) >= 1 && (usage.planLimit as number) <= 1_000;
+  const paygoUsageZero = usage.paygoUsage === 0;
+  const paygoLimitExplicitNull = Object.prototype.hasOwnProperty.call(account, 'paygo_limit') && account.paygo_limit === null;
+  const paygoBasis =
+    !planLimitValid || !paygoUsageZero
+      ? undefined
+      : usage.paygoLimit === 0
+        ? ('zero_limit' as const)
+        : paygoLimitExplicitNull && account.current_plan === TAVILY_FREE_PLAN
+          ? ('null_limit_researcher' as const)
+          : undefined;
+  return { ...usage, paygoConfirmedOff: paygoBasis !== undefined, ...(paygoBasis ? { paygoBasis } : {}) };
 }

@@ -164,6 +164,84 @@ test('search:usage: missing paygo fields are not confirmation; recover leaves pr
   }
 });
 
+test('search:usage --reconcile: a null paygo_limit on the Researcher plan counts only with an attestation, while fresh, and never with PayGo usage', async () => {
+  const t = setup();
+  const api = await startMockApi();
+  const DAY = 24 * 60 * 60 * 1000;
+  let clock = Date.UTC(2026, 11, 19, 10, 0, 0);
+  const quiet = { out: () => undefined, err: () => undefined };
+  const local = (args: string[]) => runSearchUsage([...args, '--ledger', t.db], { env: { NODE_TEST_CONTEXT: 'child' }, io: quiet, now: () => clock });
+  const reconcile = () =>
+    runSearchUsage(['--reconcile', '--test-base-url', api.baseUrl, '--ledger', t.db], {
+      env: { NODE_TEST_CONTEXT: 'child', WEB_SEARCH_TAVILY_ENABLED: 'true', TAVILY_API_KEY: SYNTHETIC_KEYS.tavily },
+      io: { out: (l) => t.lines.push(l), err: (l) => t.lines.push(`ERR ${l}`) },
+      fetchFn: fetch,
+      now: () => clock
+    });
+  const ledgerAt = () => openLedger({ dbPath: t.db, now: () => clock });
+  const meterAt = () =>
+    createMeter({
+      ledger: ledgerAt(),
+      pricing: loadPricing(),
+      keys: { tavily: SYNTHETIC_KEYS.tavily },
+      allowances: { brave: 4_500_000, exa: 9_000_000, tavily: 900 },
+      dailyFraction: 0.1,
+      logger: silentLogger,
+      now: () => clock
+    });
+  try {
+    const usage: any = loadFixture('tavily-usage.json');
+    usage.account.paygo_limit = null;
+    usage.account.plan_usage = 0;
+    api.respond((_req, res) => json(res, 200, usage));
+    assert.equal(await local(['init']), 0);
+
+    // 1. No owner attestation yet: null is not confirmation.
+    assert.equal(await reconcile(), 0);
+    assert.match(t.lines.join('\n'), /NOT confirmed off — paygo_limit is null; attest Tavily first/);
+    assert.equal(ledgerAt().latestReport('tavily')?.paygoConfirmedOff, false);
+    assert.deepEqual(meterAt().usable('tavily'), { usable: false, reason: 'unverified' });
+
+    // 2. With the attestation: confirmed, recorded under its own source, and usable.
+    clock += 60_000;
+    assert.equal(await local(['attest', 'tavily', '--safeguards', '--terms', '--usage', '0']), 0);
+    assert.deepEqual(meterAt().usable('tavily'), { usable: false, reason: 'paygo_unconfirmed' }, 'the earlier unconfirmed report does not count');
+    clock += 60_000;
+    t.lines.length = 0;
+    assert.equal(await reconcile(), 0);
+    assert.match(t.lines.join('\n'), /confirmed off \(paygo_limit null on the free Researcher plan, paygo_usage 0, owner attestation on record\)/);
+    const report = ledgerAt().latestReport('tavily');
+    assert.equal(report?.paygoConfirmedOff, true);
+    assert.equal(report?.source, 'tavily_usage_null_limit_researcher');
+    assert.deepEqual(meterAt().usable('tavily'), { usable: true });
+
+    // 3. Stale: more than 24 h without a new reconciliation makes Tavily unusable again.
+    clock += DAY + 60_000;
+    assert.deepEqual(meterAt().usable('tavily'), { usable: false, reason: 'paygo_unconfirmed' });
+
+    // 4. Positive PayGo usage alongside a null limit: blocked as paygo_enabled.
+    usage.account.paygo_usage = 2;
+    t.lines.length = 0;
+    assert.equal(await reconcile(), 0);
+    assert.match(t.lines.join('\n'), /pay-as-you-go ON — Tavily blocked/);
+    assert.deepEqual(meterAt().usable('tavily'), { usable: false, reason: 'paygo_enabled' });
+
+    // 5. A malformed response is a failed reconciliation and records nothing.
+    const before = ledgerAt().latestReport('tavily');
+    api.respond((_req, res) => json(res, 200, { account: 'nope' }));
+    clock += 60_000;
+    t.lines.length = 0;
+    assert.equal(await reconcile(), 1);
+    assert.match(t.lines.join('\n'), /tavily: reconciliation failed/);
+    assert.deepEqual(ledgerAt().latestReport('tavily'), before);
+
+    assert.ok(!t.lines.join('\n').includes(SYNTHETIC_KEYS.tavily), 'key printed');
+  } finally {
+    await api.close();
+    t.cleanup();
+  }
+});
+
 test('search:usage: test-only options are refused outside the test runner', async () => {
   const lines: string[] = [];
   const code = await runSearchUsage(['summary', '--ledger', '/tmp/x.sqlite'], {

@@ -207,11 +207,16 @@ test('tavily usage parsing: only present, numeric zero pay-as-you-go fields conf
   assert.equal(ok.planLimit, 1000);
   assert.equal(ok.keyUsage, 12);
 
+  assert.equal(ok.paygoBasis, 'zero_limit');
+
   const base = loadFixture<any>('tavily-usage.json');
   for (const mutate of [
     (u: any) => delete u.account.paygo_limit,
-    (u: any) => (u.account.paygo_limit = null),
+    (u: any) => ((u.account.paygo_limit = null), (u.account.current_plan = 'Bootstrap')),
     (u: any) => (u.account.paygo_limit = 50),
+    (u: any) => (u.account.paygo_limit = '0'),
+    (u: any) => (u.account.plan_limit = 0),
+    (u: any) => (u.account.plan_limit = 999.5),
     (u: any) => (u.account.paygo_usage = 3),
     (u: any) => (u.account.paygo_usage = '0'),
     (u: any) => delete u.account.plan_limit,
@@ -223,6 +228,45 @@ test('tavily usage parsing: only present, numeric zero pay-as-you-go fields conf
     assert.equal(parseTavilyUsage(copy).paygoConfirmedOff, false, mutate.toString());
   }
   assert.equal(parseTavilyUsage(null).paygoConfirmedOff, false);
+});
+
+test('tavily usage parsing: an explicit null paygo_limit confirms off only on the free Researcher plan with paygo_usage 0 and a valid plan limit', () => {
+  const researcherNull = () => {
+    const u = loadFixture<any>('tavily-usage.json');
+    u.account.paygo_limit = null;
+    return u;
+  };
+
+  const accepted = parseTavilyUsage(researcherNull());
+  assert.equal(accepted.paygoConfirmedOff, true);
+  assert.equal(accepted.paygoBasis, 'null_limit_researcher');
+  assert.equal(accepted.paygoLimit, undefined, 'null is never turned into a number');
+
+  for (const [label, mutate] of [
+    ['paygo_limit absent', (u: any) => delete u.account.paygo_limit],
+    ['plan name lower case', (u: any) => (u.account.current_plan = 'researcher')],
+    ['plan name with padding', (u: any) => (u.account.current_plan = 'Researcher ')],
+    ['paid plan', (u: any) => (u.account.current_plan = 'Project')],
+    ['plan name missing', (u: any) => delete u.account.current_plan],
+    ['plan name null', (u: any) => (u.account.current_plan = null)],
+    ['paygo_usage positive', (u: any) => (u.account.paygo_usage = 1)],
+    ['paygo_usage missing', (u: any) => delete u.account.paygo_usage],
+    ['paygo_usage null', (u: any) => (u.account.paygo_usage = null)],
+    ['paygo_usage string', (u: any) => (u.account.paygo_usage = '0')],
+    ['plan_limit above 1000', (u: any) => (u.account.plan_limit = 1001)],
+    ['plan_limit missing', (u: any) => delete u.account.plan_limit],
+    ['plan_limit null', (u: any) => (u.account.plan_limit = null)],
+    ['plan_limit string', (u: any) => (u.account.plan_limit = '1000')],
+    ['plan_limit zero', (u: any) => (u.account.plan_limit = 0)],
+    ['plan_limit fractional', (u: any) => (u.account.plan_limit = 1000.5)],
+    ['account not an object', (u: any) => (u.account = 'Researcher')]
+  ] as const) {
+    const copy = researcherNull();
+    mutate(copy);
+    const parsed = parseTavilyUsage(copy);
+    assert.equal(parsed.paygoConfirmedOff, false, label);
+    assert.equal(parsed.paygoBasis, undefined, label);
+  }
 });
 
 test('metered adapters: injected instructions in titles and excerpts are kept as data only', async () => {

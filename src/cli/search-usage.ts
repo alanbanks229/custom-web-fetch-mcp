@@ -225,14 +225,18 @@ async function reconcileAll(options: CliOptions, ledgerPath: string | undefined,
       const json = await getJson(fetchFn, new URL(testBaseUrl ? `${testBaseUrl}/usage` : TAVILY_USAGE), { Authorization: `Bearer ${tavilyKey}` });
       const usage = parseTavilyUsage(json);
       if (usage.planUsage === undefined) throw new Error('unexpected response shape');
+      // An explicit null paygo_limit counts only on the free Researcher plan AND only once the owner has
+      // attested Tavily's billing settings in this ledger (owner-approved amendment 2026-12-19).
+      const nullBasisWithoutAttestation = usage.paygoBasis === 'null_limit_researcher' && !ledger.verification('tavily');
+      const confirmedOff = usage.paygoConfirmedOff && !nullBasisWithoutAttestation;
       ledger.recordReport('tavily', {
         periodStart: monthStart(now()),
         periodEnd: nextMonthStart(now()),
         used: usage.planUsage,
         effectiveAt: now(),
-        paygoConfirmedOff: usage.paygoConfirmedOff,
+        paygoConfirmedOff: confirmedOff,
         ...(usage.planLimit !== undefined ? { planLimit: usage.planLimit } : {}),
-        source: 'tavily_usage'
+        source: confirmedOff && usage.paygoBasis === 'null_limit_researcher' ? 'tavily_usage_null_limit_researcher' : 'tavily_usage'
       });
       const explicitlyOn =
         (usage.paygoLimit !== undefined && usage.paygoLimit > 0) ||
@@ -244,7 +248,17 @@ async function reconcileAll(options: CliOptions, ledgerPath: string | undefined,
       }
       io.out(
         `tavily: ${usage.planUsage} of ${usage.planLimit ?? '?'} plan credits used (provider-reported, account-wide); ` +
-          `pay-as-you-go ${usage.paygoConfirmedOff ? 'confirmed off' : explicitlyOn ? 'ON — Tavily blocked' : 'NOT confirmed off — Tavily stays unusable'}`
+          `pay-as-you-go ${
+            confirmedOff
+              ? usage.paygoBasis === 'null_limit_researcher'
+                ? 'confirmed off (paygo_limit null on the free Researcher plan, paygo_usage 0, owner attestation on record)'
+                : 'confirmed off'
+              : explicitlyOn
+                ? 'ON — Tavily blocked'
+                : nullBasisWithoutAttestation
+                  ? 'NOT confirmed off — paygo_limit is null; attest Tavily first (attest tavily --safeguards --terms --usage <n>)'
+                  : 'NOT confirmed off — Tavily stays unusable'
+          }`
       );
     } catch (error) {
       failures += 1;
