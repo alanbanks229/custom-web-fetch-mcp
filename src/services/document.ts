@@ -3,6 +3,7 @@ import type { Logger } from '../utils/logger.js';
 import { convertToMarkdown, type ConversionOptions, type PageMetadata } from './converter.js';
 import { WebFetchError, toWebFetchError } from './errors.js';
 import { fetchUrl, type ContentKind } from './fetcher.js';
+import type { LookupFunction } from '../utils/validators.js';
 import { tokenizeMarkdownBlocks } from './web-fetch.js';
 
 /**
@@ -44,6 +45,8 @@ export interface RetrievedDocument {
   readonly metadata?: PageMetadata;
   readonly truncated: boolean;
   readonly quality: { readonly chars: number; readonly thin: boolean };
+  /** Wall-clock milliseconds spent fetching (redirects and body included) and converting. */
+  readonly timings: { readonly fetchMs: number; readonly convertMs: number };
 }
 
 export type DocumentService = (request: DocumentRequest) => Promise<RetrievedDocument>;
@@ -53,6 +56,8 @@ export interface DocumentServiceOptions {
   readonly allowPrivateHosts?: boolean;
   /** Test seam only. Never derived from a request. */
   readonly fetchFn?: typeof fetch;
+  /** Test seam only (resolves fixture hostnames). Never derived from a request. */
+  readonly lookup?: LookupFunction;
 }
 
 /** A document whose trimmed Markdown is shorter than this is thin. */
@@ -77,6 +82,7 @@ export function createDocumentService(
 
     // Built field by field: a request object can never carry fetch options such as
     // allowPrivateHosts, fetchFn or lookup into the fetcher.
+    const fetchStarted = Date.now();
     const fetched = await fetchUrl(request.url, {
       timeoutMs,
       maxBytes,
@@ -84,8 +90,10 @@ export function createDocumentService(
       userAgent: config.userAgent,
       allowPrivateHosts: options.allowPrivateHosts,
       fetchFn: options.fetchFn,
+      ...(options.lookup ? { lookup: options.lookup } : {}),
       signal: request.signal
     });
+    const convertStarted = Date.now();
 
     let converted;
     try {
@@ -102,6 +110,7 @@ export function createDocumentService(
     }
 
     const { markdown, truncated } = truncateAtBlockBoundary(converted.markdown, maxMarkdownChars);
+    const timings = { fetchMs: convertStarted - fetchStarted, convertMs: Date.now() - convertStarted };
 
     return {
       requestedUrl: request.url,
@@ -118,7 +127,8 @@ export function createDocumentService(
       quality: {
         chars: markdown.length,
         thin: markdown.trim().length < THIN_CONTENT_CHARS
-      }
+      },
+      timings
     };
   };
 }

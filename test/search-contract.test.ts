@@ -116,9 +116,10 @@ test('contract: handler-level errors and clamps', async () => {
     assert.deepEqual(bang.applied.queries, ['g cats']);
     assert.equal(mock.requests.at(-1)?.form.get('q'), 'g cats');
 
-    const balanced = (await callTool(baseUrl, 'web_search', { query: 'x' })).structuredContent;
+    // M3-T4: balanced now reads pages, so this check filters every result out (no page fetch leaves the test).
+    const balanced = (await callTool(baseUrl, 'web_search', { query: 'x', includeDomains: ['example.invalid'] })).structuredContent;
     assert.equal(balanced.mode, 'balanced');
-    assert.ok(balanced.diagnostics.notes.includes('Page reading is not available in this build; returning links only.'));
+    assert.ok(!balanced.diagnostics.notes.some((note: string) => /Page reading is not available/.test(note)), 'the M2 note is gone');
 
     const site = (await callTool(baseUrl, 'web_search', { query: 'x', mode: 'discovery', includeDomains: ['nodejs.org'] })).structuredContent;
     assert.deepEqual(site.applied.queries, ['x site:nodejs.org']);

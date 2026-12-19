@@ -232,3 +232,131 @@ export function rankCandidates(
 
   return { ranked, counts: { received, rejectedByPolicy, merged, filtered } };
 }
+
+// ── Page selection (05 — Page selection) ──────────────────────────────────────────────────────
+
+const STOPWORDS = new Set([
+  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'but', 'by', 'can', 'do', 'does', 'for', 'from', 'how', 'i', 'if', 'in',
+  'into', 'is', 'it', 'its', 'me', 'my', 'not', 'of', 'on', 'or', 'our', 'so', 'that', 'the', 'their', 'then', 'there',
+  'these', 'this', 'to', 'vs', 'was', 'we', 'what', 'when', 'where', 'which', 'who', 'why', 'will', 'with', 'you', 'your'
+]);
+
+/** Lower-case word tokens (letters and digits), stopwords removed. A stand-in until the M4 lexical tokenizer. */
+export function tokenize(text: string): string[] {
+  return text
+    .normalize('NFKC')
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((token) => token.length > 0 && !STOPWORDS.has(token));
+}
+
+/** Distinct query terms, in first-seen order. */
+export function queryTerms(query: string): string[] {
+  return [...new Set(tokenize(query))];
+}
+
+/** Share (0..1) of `terms` that occur in `text`; 0 when there are no terms. */
+export function termCoverage(terms: readonly string[], text: string): number {
+  if (terms.length === 0) return 0;
+  const tokens = new Set(tokenize(text));
+  return terms.filter((term) => tokens.has(term)).length / terms.length;
+}
+
+/** Excerpt-aware selection thresholds (amendment 2026-12-16; evaluated in M6-T5). */
+export const EXCERPT_SUFFICIENT_CHARS = 400;
+export const EXCERPT_SUFFICIENT_COVERAGE = 0.5;
+
+export function excerptsSufficient(candidate: RankedCandidate, terms: readonly string[]): boolean {
+  const excerpts = candidate.excerpts ?? [];
+  const text = excerpts.join('\n');
+  return text.length >= EXCERPT_SUFFICIENT_CHARS && termCoverage(terms, text) >= EXCERPT_SUFFICIENT_COVERAGE;
+}
+
+/** Host fetchability memory (M6-T2). Returns 0.3 for a host that refused or was thin twice recently, else 1. */
+export interface HostMemory {
+  factor(host: string): number;
+}
+
+/** Negative URL cache (M6-T2): the cached failure reason for a dedupe key, if any. */
+export interface NegativeCache {
+  get(key: string): string | undefined;
+}
+
+export interface SelectorOptions {
+  /** Hostname diversity (hostFactor). False when includeDomains is set. */
+  readonly diversity: boolean;
+  readonly queryTerms?: readonly string[];
+  readonly hostMemory?: HostMemory;
+  readonly negativeCache?: NegativeCache;
+  /** Balanced mode only: skip candidates whose provider excerpts suffice. */
+  readonly excerptAware?: { readonly freshness: boolean };
+}
+
+export interface Selector {
+  /** The next page to fetch, or undefined when no eligible candidate is left. */
+  next(): RankedCandidate | undefined;
+  /** Not fetched because their provider excerpts suffice (listed as `provider_excerpt`). */
+  readonly excerptOnly: readonly RankedCandidate[];
+  /** Not fetched because the negative cache holds a recent failure for them. */
+  readonly cachedFailures: readonly { readonly candidate: RankedCandidate; readonly failure: string }[];
+  /** Candidates the selector may offer in total (fetchable, not skipped). */
+  readonly eligible: number;
+}
+
+const HOST_FACTORS = [1.0, 0.6, 0.3];
+
+export function createSelector(ranked: readonly RankedCandidate[], options: SelectorOptions): Selector {
+  const terms = options.queryTerms ?? [];
+  const excerptOnly: RankedCandidate[] = [];
+  const cachedFailures: { candidate: RankedCandidate; failure: string }[] = [];
+  const pool: { candidate: RankedCandidate; prior: number }[] = [];
+
+  ranked.forEach((candidate, index) => {
+    if (!candidate.fetchable) return;
+    const cached = options.negativeCache?.get(candidate.key);
+    if (cached) {
+      cachedFailures.push({ candidate, failure: cached });
+      return;
+    }
+
+    if (
+      options.excerptAware &&
+      index !== 0 && // the top-ranked source is always fetched
+      !(options.excerptAware.freshness && !candidate.publishedAt) && // freshness: undated candidates are fetched
+      excerptsSufficient(candidate, terms)
+    ) {
+      excerptOnly.push(candidate);
+      return;
+    }
+
+    const overlapFactor = 0.75 + 0.5 * termCoverage(terms, `${candidate.title} ${candidate.snippet}`);
+    const memoryFactor = options.hostMemory?.factor(candidate.host) ?? 1;
+    pool.push({ candidate, prior: candidate.rrf * overlapFactor * memoryFactor });
+  });
+
+  const eligible = pool.length;
+  const perHost = new Map<string, number>();
+
+  return {
+    excerptOnly,
+    cachedFailures,
+    eligible,
+    next() {
+      let best = -1;
+      let bestScore = -Infinity;
+      pool.forEach((entry, index) => {
+        const count = perHost.get(entry.candidate.host) ?? 0;
+        const hostFactor = options.diversity ? HOST_FACTORS[Math.min(count, HOST_FACTORS.length - 1)] : 1;
+        const score = entry.prior * hostFactor;
+        if (score > bestScore) {
+          bestScore = score;
+          best = index; // strict ">" keeps the earlier (better-ranked) candidate on ties
+        }
+      });
+      if (best < 0) return undefined;
+      const [{ candidate }] = pool.splice(best, 1);
+      perHost.set(candidate.host, (perHost.get(candidate.host) ?? 0) + 1);
+      return candidate;
+    }
+  };
+}

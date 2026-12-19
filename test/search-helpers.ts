@@ -3,6 +3,8 @@ import type { IncomingHttpHeaders, IncomingMessage, Server, ServerResponse } fro
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { createDocumentService, type DocumentService } from '../src/services/document.js';
+import type { LookupFunction } from '../src/utils/validators.js';
 import { startHttpServer, stopHttpServer } from './helpers.js';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'search');
@@ -138,4 +140,152 @@ export function recordingLogger() {
     lines.push({ level, message, meta });
   };
   return { lines, logger: { debug: make('debug'), info: make('info'), warn: make('warn'), error: make('error') } };
+}
+
+// ── Fixture sites for page retrieval (M3-T4) ──────────────────────────────────────────────────
+
+export type FixtureBehaviour =
+  | { readonly kind: 'ok'; readonly html?: string; readonly delayMs?: number; readonly publishedAt?: string }
+  | { readonly kind: 'status'; readonly status: number; readonly delayMs?: number }
+  | { readonly kind: 'thin'; readonly delayMs?: number }
+  | { readonly kind: 'slow'; readonly delayMs: number }
+  | { readonly kind: 'hang' }
+  | { readonly kind: 'redirect'; readonly location: string; readonly delayMs?: number }
+  | { readonly kind: 'huge'; readonly bytes: number; readonly delayMs?: number };
+
+export interface FixtureHit {
+  readonly host: string;
+  readonly path: string;
+  readonly start: number;
+  end?: number;
+  aborted: boolean;
+}
+
+export interface FixtureSite {
+  /** Loopback origin of the server behind every fixture hostname. */
+  readonly origin: string;
+  readonly hits: FixtureHit[];
+  /** `https://<host><path>`: a public-looking URL that passes the candidate URL policy. */
+  url(host: string, path: string): string;
+  set(host: string, path: string, behaviour: FixtureBehaviour): string;
+  /** Fetch seam: sends fixture URLs to the loopback server (Host in a header); real sockets, real aborts. */
+  readonly fetchFn: typeof fetch;
+  /** Lookup seam: fixture hostnames resolve to a public address; `private.fixture.example` to 10.0.0.5. */
+  readonly lookup: LookupFunction;
+  /** The guarded document service with the two seams above (private hosts stay refused). */
+  documentService(overrides?: Partial<DocumentConfig>): DocumentService;
+  maxConcurrent(host: string): number;
+  close(): Promise<void>;
+}
+
+type DocumentConfig = Parameters<typeof createDocumentService>[0];
+
+export function articleHtml(title: string, paragraphs = 3, publishedAt?: string): string {
+  const meta = publishedAt ? `<meta property="article:published_time" content="${publishedAt}">` : '';
+  const body = Array.from(
+    { length: paragraphs },
+    (_, i) =>
+      `<p>Paragraph ${i + 1} of ${title}. Readiness probes tell the load balancer when a container can take traffic, while liveness probes restart a container that has stopped making progress. This sentence pads the paragraph to a realistic length for extraction.</p>`
+  ).join('');
+  return `<!doctype html><html><head><title>${title}</title>${meta}</head><body><main><h1>${title}</h1>${body}</main></body></html>`;
+}
+
+export async function startFixtureSite(): Promise<FixtureSite> {
+  const behaviours = new Map<string, FixtureBehaviour>();
+  const hits: FixtureHit[] = [];
+  const active = new Map<string, number>();
+  const peak = new Map<string, number>();
+  const timers = new Set<NodeJS.Timeout>();
+  const later = (ms: number | undefined, fn: () => void) => {
+    if (!ms) return fn();
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      fn();
+    }, ms);
+    timers.add(timer);
+  };
+
+  const { server, baseUrl } = await startHttpServer((req: IncomingMessage, res: ServerResponse) => {
+    const host = String(req.headers['x-fixture-host'] ?? '');
+    const path = new URL(req.url ?? '/', 'http://x').pathname;
+    const hit: FixtureHit = { host, path, start: Date.now(), aborted: false };
+    hits.push(hit);
+    active.set(host, (active.get(host) ?? 0) + 1);
+    peak.set(host, Math.max(peak.get(host) ?? 0, active.get(host) ?? 0));
+    res.on('close', () => {
+      hit.end = Date.now();
+      hit.aborted = !res.writableFinished;
+      active.set(host, (active.get(host) ?? 1) - 1);
+    });
+
+    const behaviour = behaviours.get(`${host}${path}`);
+    const html = (body: string) => {
+      if (!res.destroyed) res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(body);
+    };
+    switch (behaviour?.kind) {
+      case 'ok':
+        return later(behaviour.delayMs, () => html(behaviour.html ?? articleHtml(`${host}${path}`, 3, behaviour.publishedAt)));
+      case 'slow':
+        return later(behaviour.delayMs, () => html(articleHtml(`${host}${path}`)));
+      case 'thin':
+        return later(behaviour.delayMs, () => html('<html><body><main><p>Too short.</p></main></body></html>'));
+      case 'status':
+        return later(behaviour.delayMs, () => {
+          if (!res.destroyed) res.writeHead(behaviour.status, { 'Content-Type': 'text/html' }).end('<html>no</html>');
+        });
+      case 'redirect':
+        return later(behaviour.delayMs, () => {
+          if (!res.destroyed) res.writeHead(302, { Location: behaviour.location }).end();
+        });
+      case 'huge':
+        return later(behaviour.delayMs, () => {
+          const paragraph = `<p>${'Large page content for the byte rule. '.repeat(20)}</p>`;
+          html(`<html><body><main>${paragraph.repeat(Math.ceil(behaviour.bytes / paragraph.length))}</main></body></html>`);
+        });
+      case 'hang':
+        return; // never answers; the client must give up
+      default:
+        res.writeHead(404, { 'Content-Type': 'text/html' }).end('<html>missing</html>');
+    }
+  });
+
+  const origin = new URL(baseUrl).origin;
+  const fetchFn: typeof fetch = (input, init) => {
+    const target = new URL(input instanceof Request ? input.url : String(input));
+    const headers = new Headers(init?.headers);
+    headers.set('x-fixture-host', target.hostname);
+    return fetch(`${origin}${target.pathname}${target.search}`, { ...init, headers });
+  };
+
+  const lookup = ((hostname: string, options: unknown, callback?: unknown) => {
+    const cb = (typeof options === 'function' ? options : callback) as (error: Error | null, records: unknown, family?: number) => void;
+    const address = hostname === 'private.fixture.example' ? '10.0.0.5' : '93.184.215.14';
+    const all = typeof options === 'object' && options !== null && (options as { all?: boolean }).all;
+    queueMicrotask(() => (all ? cb(null, [{ address, family: 4 }]) : cb(null, address, 4)));
+  }) as unknown as LookupFunction;
+
+  return {
+    origin,
+    hits,
+    url: (host, path) => `https://${host}${path}`,
+    set: (host, path, behaviour) => {
+      behaviours.set(`${host}${path}`, behaviour);
+      return `https://${host}${path}`;
+    },
+    fetchFn,
+    lookup,
+    documentService: (overrides = {}) =>
+      createDocumentService(
+        { requestTimeoutMs: 10_000, maxFetchBytes: 3 * 1024 * 1024, maxRedirects: 3, userAgent: 'test-agent', ...overrides },
+        silentLogger,
+        { fetchFn, lookup }
+      ),
+    maxConcurrent: (host) => peak.get(host) ?? 0,
+    close: async () => {
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      server.closeAllConnections();
+      await stopHttpServer(server);
+    }
+  };
 }

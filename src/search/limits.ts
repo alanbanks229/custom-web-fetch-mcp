@@ -228,6 +228,8 @@ export interface Deadline {
   readonly signal: AbortSignal;
   /** Absolute time (per `now`) at which the deadline passes. */
   readonly at: number;
+  /** The full length of the deadline in milliseconds. */
+  readonly durationMs: number;
   remaining(): number;
   elapsedFraction(): number;
   expired(): boolean;
@@ -265,6 +267,7 @@ export function createDeadline(ms: number, parentSignal?: AbortSignal, now: () =
   return {
     signal: controller.signal,
     at,
+    durationMs: ms,
     remaining,
     elapsedFraction: () => (ms <= 0 ? 1 : Math.min(1, Math.max(0, (now() - start) / ms))),
     expired: () => remaining() === 0,

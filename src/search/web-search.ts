@@ -2,9 +2,11 @@ import { randomUUID } from 'node:crypto';
 
 import type { AppConfig } from '../config.js';
 import { WebFetchError, type WebFetchErrorType } from '../services/errors.js';
+import { createDocumentService, type DocumentService, type RetrievedDocument } from '../services/document.js';
+import { tokenizeMarkdownBlocks } from '../services/web-fetch.js';
 import type { Logger } from '../utils/logger.js';
 import { estimateTokens, resolveBudget, type SearchMode } from './budget.js';
-import { rankCandidates, type CandidatePolicy, type RankedCandidate } from './candidates.js';
+import { createSelector, queryTerms, rankCandidates, type CandidatePolicy, type RankedCandidate, type Selector } from './candidates.js';
 import type { EnabledSearchConfig } from './config.js';
 import type { ProviderDiagnosticsOutput, WebSearchInput, WebSearchResult, WebSearchSource } from './contract.js';
 import { cut } from './http.js';
@@ -15,15 +17,18 @@ import {
   createDeadline,
   createSearchLimits,
   LimitBusyError,
+  PAGE_BODY_MAX_BYTES,
   PROCESS_RATE_KEY,
   PROVIDER_REQUESTS_IN_FLIGHT,
   resolveModeProfiles,
   SEARCH_SLOT_WAIT_MS,
+  type ModeProfile,
   type ModeProfileOverride,
   type SearchLimits,
   type Semaphore
 } from './limits.js';
 import { createReadiness, type Readiness, type ReadinessState } from './readiness.js';
+import { retrievePages, type RetrievalResult } from './retrieval.js';
 import { createSearxngProvider } from './searxng-provider.js';
 import { createBraveProvider } from './brave-provider.js';
 import { METERED_PROVIDERS, type MeteredProviderName } from './config.js';
@@ -52,6 +57,7 @@ const SOURCE_SNIPPET_CHARS = 300;
 const DEFAULT_MAX_RESULTS = 10;
 const ENVELOPE_SHARE = 0.4;
 const ENGINE_NAME_CHARS = 32;
+const SOURCE_TITLE_CHARS = 300;
 
 export type WebSearchService = (
   input: WebSearchInput,
@@ -124,6 +130,8 @@ export interface WebSearchServiceDeps {
   readonly limits?: SearchLimits;
   /** Test-only: mode profile overrides (e.g. 300 ms deadlines). */
   readonly modeProfile?: ModeProfileOverride;
+  /** Page reading (balanced, deep). Without it nothing is fetched (unit tests of other stages). */
+  readonly documents?: { readonly service: DocumentService; readonly requestTimeoutMs: number; readonly maxFetchBytes: number };
 }
 
 export function createWebSearchService(deps: WebSearchServiceDeps): WebSearchService {
@@ -178,7 +186,20 @@ export function createWebSearchService(deps: WebSearchServiceDeps): WebSearchSer
       // 3. A search slot, waiting at most 3 s (and never past the deadline).
       const release = await acquireSearchSlot(limits.searches, context.signal, Math.min(SEARCH_SLOT_WAIT_MS, deadline.remaining()));
       try {
-        return await runSearch(deps, now, { input, context, started, toolCallId, includeDomains, excludeDomains, planned, ignoredOptions, budget, deadline });
+        return await runSearch(deps, now, {
+          input,
+          context,
+          started,
+          toolCallId,
+          includeDomains,
+          excludeDomains,
+          planned,
+          ignoredOptions,
+          budget,
+          deadline,
+          profile,
+          limits
+        });
       } finally {
         release();
       }
@@ -199,6 +220,8 @@ interface SearchCall {
   readonly ignoredOptions: string[];
   readonly budget: ReturnType<typeof resolveBudget>;
   readonly deadline: ReturnType<typeof createDeadline>;
+  readonly profile: ModeProfile;
+  readonly limits: SearchLimits;
 }
 
 function checkRate(limits: SearchLimits, clientIp: string): void {
@@ -255,6 +278,7 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
   };
 
   let run: ProviderRun;
+  const providerStarted = Date.now();
   try {
     run = await deps.executor(plan, { signal, deadline: deadline.at, clientIp: context.clientIp, clientKey: clientKeyFor(context.clientIp), toolCallId });
   } catch (error) {
@@ -274,21 +298,63 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
     excludeDomains,
     policy: deps.candidatePolicy
   });
+  // Stage timings, kept for later logging (M3-T4).
+  const trace = { providerMs: Date.now() - providerStarted, fetchMs: 0, convertMs: 0, retrievalMs: 0 };
+
+  // Balanced and deep: read pages (05 — Page selection, Page retrieval).
+  let reading: Reading | undefined;
+  if (mode !== 'discovery') {
+    const pagesWanted = input.maxPages ?? call.profile.pages;
+    const selector = createSelector(ranked, {
+      diversity: includeDomains.length === 0,
+      queryTerms: queryTerms(planned.queries[0]),
+      ...(mode === 'balanced' ? { excerptAware: { freshness: Boolean(input.freshness) } } : {})
+    });
+    let retrieval: RetrievalResult | undefined;
+    if (deps.documents && ranked.length > 0) {
+      retrieval = await retrievePages({
+        selector,
+        pages: pagesWanted,
+        replacements: call.profile.replacements,
+        pageTimeoutMs: Math.min(call.profile.pageTimeoutMs, deps.documents.requestTimeoutMs),
+        pageCap: Math.min(deps.documents.maxFetchBytes, PAGE_BODY_MAX_BYTES),
+        deadline,
+        signal,
+        fetchPerHost: call.limits.fetchPerHost,
+        document: deps.documents.service
+      });
+      trace.fetchMs = retrieval.trace.fetchMs;
+      trace.convertMs = retrieval.trace.convertMs;
+      trace.retrievalMs = retrieval.trace.elapsedMs;
+    }
+
+    // The client has gone: no result is sent.
+    if (context.signal.aborted) {
+      throw new SearchToolError('ABORTED', 'The search was cancelled.', true);
+    }
+
+    reading = { selector, retrieval, target: Math.min(pagesWanted, selector.eligible) };
+  }
 
   const notes = [...budget.notes, ...run.notes];
-  if (mode !== 'discovery') notes.push(NOTES.pageReadingUnavailable());
   if (input.freshness && !run.timeRangeApplied) notes.push(NOTES.freshnessNotFiltered());
   if (ranked.length === 0) {
     notes.push(run.unresponsive.length > 0 ? NOTES.noResultsEnginesFailed(run.unresponsive.length) : NOTES.noResultsGenuine());
   } else if (ranked.length < 3) {
     notes.push(NOTES.fewResults());
   }
+  const pagesRead = reading?.retrieval?.pages.length ?? 0;
+  if (reading && ranked.length > 0) {
+    if (pagesRead > 0) notes.push(NOTES.passageRankingUnavailable());
+    else if (reading.target > 0) notes.push(NOTES.noPageRead());
+    if (reading.retrieval?.stoppedBy === 'window') notes.push(NOTES.retrievalCutShort());
+  }
 
   const sentDiffers = run.queriesSent.length > 1 || run.queriesSent[0] !== input.query;
   const base: WebSearchResult = {
     ok: true,
     query: input.query,
-    status: ranked.length === 0 ? 'no_results' : 'ok',
+    status: ranked.length === 0 ? 'no_results' : reading && pagesRead < reading.target ? 'partial' : 'ok',
     mode,
     contentTrust: 'untrusted_web_content',
     applied: {
@@ -317,7 +383,10 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
     budget: { limit: budget.limit, estimated: 0, basis: budget.basis, omittedPassages: 0 }
   };
 
-  const result = packDiscovery(base, ranked, input.maxResults ?? DEFAULT_MAX_RESULTS, budget.limit);
+  const maxResults = input.maxResults ?? DEFAULT_MAX_RESULTS;
+  const result = reading
+    ? packReading(base, ranked, reading, maxResults, budget.limit)
+    : packDiscovery(base, ranked, maxResults, budget.limit);
 
   deps.logger.info('Search completed', {
     requestId: toolCallId,
@@ -328,12 +397,335 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
     cache: 'miss',
     provider: run.provider?.used ?? 'searxng',
     counts: { received: counts.received, candidates: ranked.length, merged: counts.merged, sources: result.sources.length },
-    ms: { total: result.diagnostics.elapsedMs },
+    ms: {
+      total: result.diagnostics.elapsedMs,
+      provider: trace.providerMs,
+      ...(reading ? { fetch: trace.fetchMs, convert: trace.convertMs, retrieval: trace.retrievalMs } : {})
+    },
+    ...(reading?.retrieval
+      ? { pages: { attempted: reading.retrieval.attempted, read: pagesRead, stoppedBy: reading.retrieval.stoppedBy } }
+      : {}),
     budget: { limit: result.budget.limit, estimated: result.budget.estimated },
     enginesUnresponsive: result.diagnostics.engines.unresponsive
   });
 
   return result;
+}
+
+interface Reading {
+  readonly selector: Selector;
+  /** Absent when no document service is configured (unit tests) or there were no candidates. */
+  readonly retrieval?: RetrievalResult;
+  /** min(maxPages, fetchable candidates): the number of pages a complete read means. */
+  readonly target: number;
+}
+
+type Evidence = WebSearchResult['evidence'][number];
+
+interface PackEntry {
+  readonly order: number;
+  readonly source: WebSearchSource; // `id` is a temporary id until renumbering
+  readonly evidence?: Evidence;
+  /** Listed instead of `source` when its snippet evidence was left out: the source keeps its snippet. */
+  readonly fallback?: WebSearchSource;
+}
+
+/** Share of the budget given to interim evidence (page openings), split equally between sources. */
+const INTERIM_EVIDENCE_SHARE = 0.85;
+
+/**
+ * Balanced and deep output until passage ranking exists (M4): read pages give their opening blocks
+ * as interim evidence; with no page read, search snippets are the evidence (04 — Partial success).
+ * Packing follows 05 — Token budget and packing, steps 1–5.
+ */
+export function packReading(
+  base: WebSearchResult,
+  ranked: readonly RankedCandidate[],
+  reading: Reading,
+  maxResults: number,
+  limit: number
+): WebSearchResult {
+  const rankOf = new Map(ranked.map((candidate, index) => [candidate.key, index]));
+  const byRank = <T extends { candidate: RankedCandidate }>(items: readonly T[]) =>
+    [...items].sort((a, b) => (rankOf.get(a.candidate.key) ?? 0) - (rankOf.get(b.candidate.key) ?? 0));
+
+  const retrieval = reading.retrieval;
+  const read = byRank(retrieval?.pages ?? []);
+  const duplicates = byRank(retrieval?.duplicates ?? []);
+  const excerptOnly = reading.selector.excerptOnly.map((candidate) => ({ candidate }));
+  const allFailures = [...(retrieval?.failures ?? []), ...reading.selector.cachedFailures];
+  const failed = byRank(allFailures.filter((f) => f.failure !== 'not_attempted'));
+  const notAttempted = byRank(allFailures.filter((f) => f.failure === 'not_attempted'));
+  const listed = new Set([...read, ...duplicates, ...excerptOnly, ...failed, ...notAttempted].map((item) => item.candidate.key));
+  const rest = ranked.filter((candidate) => !listed.has(candidate.key));
+
+  // Temporary ids in final order: read pages, duplicates, provider excerpts, failures, never started, the rest.
+  const tempId = new Map<string, string>();
+  const ordered = [...read, ...duplicates, ...excerptOnly, ...failed, ...notAttempted].map((item) => item.candidate);
+  [...ordered, ...rest].forEach((candidate, index) => tempId.set(candidate.key, `S${index + 1}`));
+  const idOf = (candidate: RankedCandidate) => tempId.get(candidate.key) as string;
+
+  const entries: PackEntry[] = [];
+  const evidenceSources = read.length + excerptOnly.length;
+  const shareTokens = evidenceSources > 0 ? Math.floor((INTERIM_EVIDENCE_SHARE * limit) / evidenceSources) : 0;
+  let rank = 0;
+
+  for (const { candidate, document } of read) {
+    const opening = openingText(document.markdown, shareTokens);
+    entries.push({
+      order: entries.length,
+      source: fetchedSource(candidate, document, idOf(candidate)),
+      ...(opening.text
+        ? {
+            evidence: {
+              source: idOf(candidate),
+              id: `${idOf(candidate)}.p0`,
+              kind: 'page_passage' as const,
+              text: opening.text,
+              rank: (rank += 1),
+              ...(opening.truncated ? { truncated: true } : {})
+            }
+          }
+        : {})
+    });
+  }
+
+  for (const { candidate, document, of } of duplicates) {
+    entries.push({ order: entries.length, source: { ...fetchedSource(candidate, document, idOf(candidate)), duplicateOf: idOf(of) } });
+  }
+
+  for (const { candidate } of excerptOnly) {
+    const opening = openingText((candidate.excerpts ?? []).join('\n\n'), shareTokens);
+    entries.push({
+      order: entries.length,
+      source: {
+        id: idOf(candidate),
+        title: candidate.title,
+        url: candidate.url,
+        retrieval: 'provider_excerpt',
+        ...(candidate.retrievedAt ? { retrievedAt: candidate.retrievedAt } : {}),
+        ...(candidate.publishedAt ? { publishedAt: candidate.publishedAt, publishedSource: 'search_engine' as const } : {}),
+        engines: [...candidate.engines]
+      },
+      ...(opening.text
+        ? {
+            evidence: {
+              source: idOf(candidate),
+              id: `${idOf(candidate)}.e0`,
+              kind: 'provider_excerpt' as const,
+              text: opening.text,
+              rank: (rank += 1),
+              ...(opening.truncated ? { truncated: true } : {})
+            }
+          }
+        : {})
+    });
+  }
+
+  // With no page read, search snippets become the evidence (and are then not repeated on the source).
+  const snippetEvidence = read.length === 0;
+  const unread = [
+    ...failed.map(({ candidate, failure }) => ({ candidate, retrieval: 'failed' as const, failure })),
+    ...notAttempted.map(({ candidate }) => ({ candidate, retrieval: 'snippet_only' as const, failure: 'not_attempted' })),
+    ...rest.map((candidate) => ({
+      candidate,
+      retrieval: 'snippet_only' as const,
+      failure: candidate.fetchable ? undefined : 'unsupported_type'
+    }))
+  ];
+  for (const { candidate, retrieval: state, failure } of unread) {
+    const source = toSource(candidate, 0);
+    const { snippet, ...withoutSnippet } = source;
+    const asEvidence = snippetEvidence && Boolean(snippet);
+    entries.push({
+      order: entries.length,
+      source: {
+        ...(asEvidence ? withoutSnippet : source),
+        id: idOf(candidate),
+        retrieval: state,
+        ...(failure ? { failure } : {})
+      },
+      ...(asEvidence && snippet
+        ? {
+            fallback: { ...source, id: idOf(candidate), retrieval: state, ...(failure ? { failure } : {}) },
+            evidence: {
+              source: idOf(candidate),
+              id: `${idOf(candidate)}.snippet`,
+              kind: 'search_snippet' as const,
+              text: snippet,
+              rank: (rank += 1)
+            }
+          }
+        : {})
+    });
+  }
+
+  const result: WebSearchResult = structuredClone(base);
+  result.diagnostics.counts.pagesAttempted = retrieval?.attempted ?? 0;
+  result.diagnostics.counts.pagesFetched = read.length;
+  result.diagnostics.counts.passages = entries.filter((e) => e.evidence && e.evidence.kind !== 'search_snippet').length;
+  result.budget.estimated = limit; // measured with the field's own digits from the start (step 5)
+  shrinkEnvelope(result, limit); // step 1
+
+  // Steps 2–3: evidence in rank order; each brings its source. A passage is never cut, except the first.
+  const added: PackEntry[] = [];
+  const addSource = (entry: PackEntry) => {
+    result.sources.push(entry.source);
+    added.push(entry);
+  };
+  const removeLast = () => {
+    const entry = added.pop() as PackEntry;
+    result.sources.splice(result.sources.indexOf(entry.source), 1);
+  };
+  let omitted = 0;
+  for (const entry of entries.filter((e) => e.evidence).sort((a, b) => (a.evidence as Evidence).rank - (b.evidence as Evidence).rank)) {
+    const evidence = entry.evidence as Evidence;
+    addSource(entry);
+    result.evidence.push(evidence);
+    if (measure(result) <= limit) continue;
+
+    result.evidence.pop();
+    if (result.evidence.length === 0) {
+      const shortened = shortenToFit(result, evidence, limit);
+      if (shortened) {
+        result.evidence.push(shortened);
+        continue;
+      }
+    }
+    removeLast();
+    omitted += 1;
+  }
+
+  // Step 4: sources without evidence, in order, until the budget or maxResults is reached.
+  for (const entry of entries) {
+    if (added.includes(entry)) continue;
+    if (result.sources.length >= maxResults) break;
+    const listedSource = entry.fallback ?? entry.source;
+    result.sources.push(listedSource);
+    added.push({ ...entry, source: listedSource });
+    if (measure(result) > limit) {
+      removeLast();
+      break;
+    }
+  }
+
+  // As in discovery: a caller with a tiny budget still gets one link (without its snippet, then with a shorter title).
+  if (result.sources.length === 0 && entries.length > 0) {
+    const { snippet: _snippet, ...bare } = entries[0].source;
+    result.sources.push(bare);
+    if (measure(result) > limit) result.sources[0] = { ...bare, title: cut(bare.title, 80) };
+  }
+
+  renumber(result);
+  result.budget.omittedPassages = omitted;
+
+  // Step 5: exact estimate; drop the last-added item while over.
+  while (true) {
+    result.diagnostics.counts.sourcesWithEvidence = new Set(result.evidence.map((e) => e.source)).size;
+    result.budget.estimated = limit;
+    result.budget.estimated = measure(result);
+    if (measure(result) <= limit || result.sources.length === 0) break;
+    if (result.evidence.length > 0) {
+      result.evidence.pop();
+      result.budget.omittedPassages += 1;
+    } else {
+      result.sources.pop();
+    }
+    renumber(result);
+  }
+
+  return result;
+}
+
+function fetchedSource(candidate: RankedCandidate, document: RetrievedDocument, id: string): WebSearchSource {
+  const metadata = document.metadata;
+  const published = metadata?.publishedAt
+    ? { publishedAt: metadata.publishedAt, publishedSource: 'page_metadata' as const }
+    : candidate.publishedAt
+      ? { publishedAt: candidate.publishedAt, publishedSource: 'search_engine' as const }
+      : {};
+  const modifiedAt = metadata?.modifiedAt && metadata.modifiedAt !== published.publishedAt ? { modifiedAt: metadata.modifiedAt } : {};
+  return {
+    id,
+    title: candidate.title || cut(document.title ?? '', SOURCE_TITLE_CHARS),
+    url: document.finalUrl,
+    ...(document.finalUrl !== candidate.url ? { requestedUrl: candidate.url } : {}),
+    retrieval: 'fetched',
+    ...published,
+    ...modifiedAt,
+    fetchedAt: document.fetchedAt,
+    engines: [...candidate.engines],
+    ...(document.truncated ? { truncated: true } : {})
+  };
+}
+
+/** The opening blocks of `markdown` that fit in `shareTokens`; the first block is cut only if it alone is too long. */
+export function openingText(markdown: string, shareTokens: number): { text: string; truncated: boolean } {
+  const fits = (text: string) => estimateTokens(JSON.stringify(text)) <= shareTokens;
+  const blocks = tokenizeMarkdownBlocks(markdown)
+    .map((block) => block.trim())
+    .filter(Boolean);
+  let text = '';
+  for (const block of blocks) {
+    const next = text ? `${text}\n\n${block}` : block;
+    if (!fits(next)) break;
+    text = next;
+  }
+  if (text || blocks.length === 0) return { text, truncated: false };
+
+  const cutText = cutToFit(blocks[0], fits);
+  return { text: cutText, truncated: cutText.length > 0 };
+}
+
+/** Longest prefix of `text` that fits: at a line boundary if possible, else at a character boundary. */
+function cutToFit(text: string, fits: (text: string) => boolean): string {
+  const lines = text.split('\n');
+  let kept = '';
+  for (const line of lines) {
+    const next = kept ? `${kept}\n${line}` : line;
+    if (!fits(next)) break;
+    kept = next;
+  }
+  if (kept) return kept;
+
+  const chars = [...lines[0]];
+  let low = 0;
+  let high = chars.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(chars.slice(0, mid).join(''))) low = mid;
+    else high = mid - 1;
+  }
+  return chars.slice(0, low).join('');
+}
+
+/** Step 3's exception: the first passage is shortened to fit. Undefined if nothing useful fits. */
+function shortenToFit(result: WebSearchResult, evidence: Evidence, limit: number): Evidence | undefined {
+  const fits = (text: string) => {
+    result.evidence.push({ ...evidence, text, truncated: true });
+    const ok = measure(result) <= limit;
+    result.evidence.pop();
+    return ok;
+  };
+  const text = cutToFit(evidence.text, fits);
+  return text ? { ...evidence, text, truncated: true } : undefined;
+}
+
+/** Sources in list order become S1, S2, …; evidence follows its source (grouped by source). */
+function renumber(result: WebSearchResult): void {
+  const mapping = new Map<string, string>();
+  result.sources.forEach((source, index) => mapping.set(source.id, `S${index + 1}`));
+  result.sources = result.sources.map((source) => {
+    const { duplicateOf, ...rest } = source;
+    const target = duplicateOf ? mapping.get(duplicateOf) : undefined;
+    return { ...rest, id: mapping.get(source.id) as string, ...(target ? { duplicateOf: target } : {}) };
+  });
+  result.evidence = result.evidence
+    .map((evidence) => {
+      const id = mapping.get(evidence.source) as string;
+      return { ...evidence, source: id, id: `${id}${evidence.id.slice(evidence.id.indexOf('.'))}` };
+    })
+    .sort((a, b) => Number(a.source.slice(1)) - Number(b.source.slice(1)) || a.rank - b.rank);
 }
 
 /** Steps 1, 4 and 5 of the packing procedure (05) for discovery output. */
@@ -653,6 +1045,8 @@ export interface SearchServiceOverrides {
   /** Tests: a limits bundle to observe, and mode profile overrides (e.g. 300 ms deadlines). */
   readonly limits?: SearchLimits;
   readonly modeProfile?: ModeProfileOverride;
+  /** Test seam only: the document service used for page reading (e.g. with fixture fetch/lookup seams). */
+  readonly documentService?: DocumentService;
 }
 
 export function createSearchServices(config: AppConfig, logger: Logger, overrides: SearchServiceOverrides = {}): SearchServices {
@@ -736,7 +1130,13 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
     candidatePolicy: overrides.candidatePolicy,
     outboundSecrets,
     limits,
-    ...(overrides.modeProfile ? { modeProfile: overrides.modeProfile } : {})
+    ...(overrides.modeProfile ? { modeProfile: overrides.modeProfile } : {}),
+    // Production: the guarded document service, private hosts refused. Only a test may replace it.
+    documents: {
+      service: overrides.documentService ?? createDocumentService(config, logger),
+      requestTimeoutMs: config.requestTimeoutMs,
+      maxFetchBytes: config.maxFetchBytes
+    }
   });
 
   return { enabled: true, readiness, provider, webSearch, availability, limits, ...(meter ? { meter } : {}) };
