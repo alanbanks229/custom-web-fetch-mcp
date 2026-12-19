@@ -12,6 +12,16 @@ import {
   sleep,
   toIsoDate
 } from './http.js';
+import {
+  PROVIDER_REQUEST_TIMEOUT_MS,
+  PROVIDER_RESPONSE_MAX_BYTES,
+  PROVIDER_RESULTS_PER_RESPONSE,
+  PROVIDER_RETRY_AFTER_CAP_MS,
+  PROVIDER_RETRY_BASE_MS,
+  PROVIDER_SNIPPET_CHARS,
+  PROVIDER_TITLE_CHARS,
+  READINESS_PROBE_TIMEOUT_MS
+} from './limits.js';
 import { checkOutboundQuery } from './privacy.js';
 import {
   SearchProviderError,
@@ -31,16 +41,16 @@ import {
  * guarded fetch, and no URL from a response is ever requested.
  */
 
-const REQUEST_TIMEOUT_MS = 6_000;
-const PROBE_TIMEOUT_MS = 1_500;
+const REQUEST_TIMEOUT_MS = PROVIDER_REQUEST_TIMEOUT_MS;
+const PROBE_TIMEOUT_MS = READINESS_PROBE_TIMEOUT_MS;
 const DESCRIBE_TIMEOUT_MS = 3_000;
 const DESCRIBE_TTL_MS = 10 * 60 * 1000;
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
-const MAX_RESULTS = 60;
-const MAX_TITLE = 300;
-const MAX_SNIPPET = 500;
-const RETRY_BASE_MS = 250;
-const RETRY_AFTER_CAP_MS = 2_000;
+const MAX_BODY_BYTES = PROVIDER_RESPONSE_MAX_BYTES;
+const MAX_RESULTS = PROVIDER_RESULTS_PER_RESPONSE;
+const MAX_TITLE = PROVIDER_TITLE_CHARS;
+const MAX_SNIPPET = PROVIDER_SNIPPET_CHARS;
+const RETRY_BASE_MS = PROVIDER_RETRY_BASE_MS;
+const RETRY_AFTER_CAP_MS = PROVIDER_RETRY_AFTER_CAP_MS;
 
 const resultSchema = z.looseObject({
   url: z.string(),

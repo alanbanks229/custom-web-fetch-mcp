@@ -24,7 +24,7 @@ import { SearchToolError, unavailableError, type Availability, type ProviderRun,
 export const MAX_METERED_ATTEMPTS_PER_CALL = 2;
 export const MIN_SUFFICIENT = 3;
 export const MIN_SUFFICIENT_WITH_INCLUDE = 1;
-const DEADLINE_MARGIN_MS = 500;
+export const DEADLINE_MARGIN_MS = 500;
 
 export function chainFor(category: SearchCategory, generalOrder: readonly GeneralProviderName[]): GeneralProviderName[] {
   switch (category) {

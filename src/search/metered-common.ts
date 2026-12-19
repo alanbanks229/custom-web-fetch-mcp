@@ -1,13 +1,14 @@
 import * as z from 'zod/v4';
 
 import { cut, toIsoDate } from './http.js';
+import { PROVIDER_SNIPPET_CHARS, PROVIDER_TITLE_CHARS } from './limits.js';
 import type { Meter, MeteredResponse } from './meter.js';
 import type { Freshness, ProbeResult, SearchCandidate, SearchProviderResponse, SearchRequest } from './types.js';
 
 /** Shared parsing for the metered adapters. They never send requests themselves (meter.ts does). */
 
-export const MAX_TITLE = 300;
-export const MAX_SNIPPET = 500;
+export const MAX_TITLE = PROVIDER_TITLE_CHARS;
+export const MAX_SNIPPET = PROVIDER_SNIPPET_CHARS;
 export const MAX_EXCERPT_CHARS = 2_000;
 export const MAX_EXCERPTS = 5;
 

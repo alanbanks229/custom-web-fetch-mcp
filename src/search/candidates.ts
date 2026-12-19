@@ -1,5 +1,6 @@
 import net from 'node:net';
 
+import { CANDIDATE_POOL_MAX } from './limits.js';
 import type { SearchCandidate } from './types.js';
 
 /**
@@ -20,7 +21,7 @@ export interface RankedCandidate extends SearchCandidate {
   readonly bestPosition: number;
 }
 
-export const MAX_CANDIDATES = 40;
+export const MAX_CANDIDATES = CANDIDATE_POOL_MAX;
 const MAX_URL_LENGTH = 4096;
 const RRF_K = 60;
 const PRIMARY_WEIGHT = 1.0;

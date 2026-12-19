@@ -11,15 +11,27 @@ import { cut } from './http.js';
 import { NOTES } from './notes.js';
 import { checkOutboundQuery, OUTBOUND_REFUSAL_MESSAGE } from './privacy.js';
 import { normaliseDomains, planQueries, withSiteFilter } from './query.js';
+import {
+  createDeadline,
+  createSearchLimits,
+  LimitBusyError,
+  PROCESS_RATE_KEY,
+  PROVIDER_REQUESTS_IN_FLIGHT,
+  resolveModeProfiles,
+  SEARCH_SLOT_WAIT_MS,
+  type ModeProfileOverride,
+  type SearchLimits,
+  type Semaphore
+} from './limits.js';
 import { createReadiness, type Readiness, type ReadinessState } from './readiness.js';
 import { createSearxngProvider } from './searxng-provider.js';
 import { createBraveProvider } from './brave-provider.js';
 import { METERED_PROVIDERS, type MeteredProviderName } from './config.js';
 import { createExaProvider } from './exa-provider.js';
 import { openLedger, type UsageLedger } from './ledger.js';
-import { clientKeyFor, createMeter, type Meter } from './meter.js';
+import { clientKeyFor, createMeter, MeteredProviderError, PROVIDER_TIMEOUT_MS, type Meter } from './meter.js';
 import { loadPricing, type PricingLoad } from './pricing.js';
-import { createRoutedExecutor, routedAvailability } from './router.js';
+import { createRoutedExecutor, DEADLINE_MARGIN_MS, routedAvailability } from './router.js';
 import { createTavilyProvider } from './tavily-provider.js';
 import {
   SearchProviderError,
@@ -35,10 +47,8 @@ import {
  * Until M3-T4 every mode runs the discovery path: ranked links and snippets, no pages read.
  */
 
-export const MODE_DEADLINE_MS: Readonly<Record<SearchMode, number>> = { discovery: 8_000, balanced: 15_000, deep: 20_000 };
 const MAX_UNRESPONSIVE_LISTED = 8;
 const SOURCE_SNIPPET_CHARS = 300;
-const PROVIDER_REQUESTS_IN_FLIGHT = 2;
 const DEFAULT_MAX_RESULTS = 10;
 const ENVELOPE_SHARE = 0.4;
 const ENGINE_NAME_CHARS = 32;
@@ -110,15 +120,27 @@ export interface WebSearchServiceDeps {
   readonly now?: () => number;
   readonly candidatePolicy?: CandidatePolicy;
   readonly outboundSecrets?: readonly string[];
+  /** Process-wide limits; built once in createSearchServices. A private set is made when absent (unit tests). */
+  readonly limits?: SearchLimits;
+  /** Test-only: mode profile overrides (e.g. 300 ms deadlines). */
+  readonly modeProfile?: ModeProfileOverride;
 }
 
 export function createWebSearchService(deps: WebSearchServiceDeps): WebSearchService {
   const now = deps.now ?? Date.now;
+  const limits = deps.limits ?? createSearchLimits({ rateLimitWindowMs: 60_000, rateLimitMax: deps.config.rateLimitMax });
+  const profiles = resolveModeProfiles(deps.modeProfile);
 
   return async (input, context) => {
     const started = now();
     const toolCallId = randomUUID();
     const mode = input.mode;
+    const profile = profiles[mode];
+
+    // 1. Rate: per client, then process-wide (02 — Limits and deadlines). Checked before anything
+    //    else so that every web_search call counts, valid or not.
+    checkRate(limits, context.clientIp);
+
     const includeDomains = normaliseDomains(input.includeDomains);
     const excludeDomains = normaliseDomains(input.excludeDomains);
 
@@ -127,8 +149,7 @@ export function createWebSearchService(deps: WebSearchServiceDeps): WebSearchSer
       throw new SearchToolError('PARSE_ERROR', `Hostname ${conflict} is in both includeDomains and excludeDomains.`, false);
     }
 
-    const alternateLimit = mode === 'deep' ? 3 : 2;
-    const planned = planQueries(input, alternateLimit);
+    const planned = planQueries(input, profile.alternates);
     if (!planned.queries[0]) {
       throw new SearchToolError('PARSE_ERROR', 'The query is empty after normalisation.', false);
     }
@@ -144,107 +165,175 @@ export function createWebSearchService(deps: WebSearchServiceDeps): WebSearchSer
     if (planned.ignoredAlternates > 0) ignoredOptions.push('alternateQueries');
 
     const budget = resolveBudget(input, mode, deps.config.maxTokenBudget);
-    const deadlineMs = Math.min(MODE_DEADLINE_MS[mode], deps.config.deadlineMs);
-    // Deadlines are wall-clock times (the injectable `now` is for reporting and ledger timestamps).
-    const deadline = Date.now() + deadlineMs;
-    const timeout = AbortSignal.timeout(deadlineMs);
-    const signal = AbortSignal.any([context.signal, timeout]);
+    // The deadline starts when the handler accepts the call, so readiness and queue wait count.
+    // Deadlines are wall-clock (the injectable `now` is for reporting and ledger timestamps).
+    const deadline = createDeadline(Math.min(profile.deadlineMs, deps.config.deadlineMs), context.signal);
+    try {
+      // 2. Readiness: an unavailable backend is reported without queueing.
+      const availability = await deps.availability.check({ forceProbe: true });
+      if (!availability.available) {
+        throw unavailableError(availability.state, availability.reason);
+      }
 
-    const availability = await deps.availability.check({ forceProbe: true });
-    if (!availability.available) {
-      throw unavailableError(availability.state, availability.reason);
+      // 3. A search slot, waiting at most 3 s (and never past the deadline).
+      const release = await acquireSearchSlot(limits.searches, context.signal, Math.min(SEARCH_SLOT_WAIT_MS, deadline.remaining()));
+      try {
+        return await runSearch(deps, now, { input, context, started, toolCallId, includeDomains, excludeDomains, planned, ignoredOptions, budget, deadline });
+      } finally {
+        release();
+      }
+    } finally {
+      deadline.dispose();
+    }
+  };
+}
+
+interface SearchCall {
+  readonly input: WebSearchInput;
+  readonly context: { signal: AbortSignal; clientIp: string };
+  readonly started: number;
+  readonly toolCallId: string;
+  readonly includeDomains: string[];
+  readonly excludeDomains: string[];
+  readonly planned: ReturnType<typeof planQueries>;
+  readonly ignoredOptions: string[];
+  readonly budget: ReturnType<typeof resolveBudget>;
+  readonly deadline: ReturnType<typeof createDeadline>;
+}
+
+function checkRate(limits: SearchLimits, clientIp: string): void {
+  for (const [scope, limiter, key] of [
+    ['client', limits.clientRate, clientIp],
+    ['process', limits.processRate, PROCESS_RATE_KEY]
+  ] as const) {
+    const result = limiter.check(key);
+    if (!result.allowed) {
+      const retryAfterSeconds = String(result.retryAfterSeconds ?? 1);
+      throw new SearchToolError(
+        'SEARCH_RATE_LIMITED',
+        scope === 'client'
+          ? `Too many searches from this client; retry in ${retryAfterSeconds} s.`
+          : `Too many searches on this server; retry in ${retryAfterSeconds} s.`,
+        true,
+        { scope, retryAfterSeconds }
+      );
+    }
+  }
+}
+
+async function acquireSearchSlot(searches: Semaphore, signal: AbortSignal, timeoutMs: number): Promise<() => void> {
+  try {
+    return await searches.acquire({ signal, timeoutMs });
+  } catch (error) {
+    if (error instanceof LimitBusyError) {
+      throw new SearchToolError(
+        'SEARCH_BUSY',
+        error.reason === 'queue_full'
+          ? 'Search is busy: too many searches are running or queued. Retry shortly.'
+          : 'Search is busy: no search slot became free in time. Retry shortly.',
+        true,
+        { reason: error.reason }
+      );
     }
 
-    const plan: SearchPlan = {
-      queries: planned.queries,
-      category: input.category,
-      language: input.language,
-      freshness: input.freshness,
-      includeDomains,
-      excludeDomains
-    };
+    throw error;
+  }
+}
 
-    let run: ProviderRun;
-    try {
-      run = await deps.executor(plan, { signal, deadline, clientIp: context.clientIp, clientKey: clientKeyFor(context.clientIp), toolCallId });
-    } catch (error) {
-      if (context.signal.aborted) {
-        throw error;
-      }
+async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: SearchCall): Promise<WebSearchResult> {
+  const { input, context, started, toolCallId, includeDomains, excludeDomains, planned, ignoredOptions, budget, deadline } = call;
+  const mode = input.mode;
+  const signal = deadline.signal;
 
-      if (timeout.aborted && !(error instanceof SearchToolError)) {
-        throw new SearchToolError('TIMEOUT', 'The search deadline passed before any result was available.', true);
-      }
+  const plan: SearchPlan = {
+    queries: planned.queries,
+    category: input.category,
+    language: input.language,
+    freshness: input.freshness,
+    includeDomains,
+    excludeDomains
+  };
 
+  let run: ProviderRun;
+  try {
+    run = await deps.executor(plan, { signal, deadline: deadline.at, clientIp: context.clientIp, clientKey: clientKeyFor(context.clientIp), toolCallId });
+  } catch (error) {
+    if (context.signal.aborted) {
       throw error;
     }
 
-    const { ranked, counts } = rankCandidates(run.responses, {
-      includeDomains,
-      excludeDomains,
-      policy: deps.candidatePolicy
-    });
-
-    const notes = [...budget.notes, ...run.notes];
-    if (mode !== 'discovery') notes.push(NOTES.pageReadingUnavailable());
-    if (input.freshness && !run.timeRangeApplied) notes.push(NOTES.freshnessNotFiltered());
-    if (ranked.length === 0) {
-      notes.push(run.unresponsive.length > 0 ? NOTES.noResultsEnginesFailed(run.unresponsive.length) : NOTES.noResultsGenuine());
-    } else if (ranked.length < 3) {
-      notes.push(NOTES.fewResults());
+    if (signal.aborted && !(error instanceof SearchToolError)) {
+      throw new SearchToolError('TIMEOUT', 'The search deadline passed before any result was available.', true);
     }
 
-    const sentDiffers = run.queriesSent.length > 1 || run.queriesSent[0] !== input.query;
-    const base: WebSearchResult = {
-      ok: true,
-      query: input.query,
-      status: ranked.length === 0 ? 'no_results' : 'ok',
-      mode,
-      contentTrust: 'untrusted_web_content',
-      applied: {
-        ...(sentDiffers ? { queries: [...run.queriesSent] } : {}),
-        category: input.category,
-        ...(input.language ? { language: input.language } : {}),
-        ...(input.freshness ? { freshness: { requested: input.freshness, providerFilter: run.timeRangeApplied } } : {}),
-        ...(includeDomains.length ? { includeDomains } : {}),
-        ...(excludeDomains.length ? { excludeDomains } : {}),
-        ...(ignoredOptions.length ? { ignoredOptions } : {})
+    throw error;
+  }
+
+  const { ranked, counts } = rankCandidates(run.responses, {
+    includeDomains,
+    excludeDomains,
+    policy: deps.candidatePolicy
+  });
+
+  const notes = [...budget.notes, ...run.notes];
+  if (mode !== 'discovery') notes.push(NOTES.pageReadingUnavailable());
+  if (input.freshness && !run.timeRangeApplied) notes.push(NOTES.freshnessNotFiltered());
+  if (ranked.length === 0) {
+    notes.push(run.unresponsive.length > 0 ? NOTES.noResultsEnginesFailed(run.unresponsive.length) : NOTES.noResultsGenuine());
+  } else if (ranked.length < 3) {
+    notes.push(NOTES.fewResults());
+  }
+
+  const sentDiffers = run.queriesSent.length > 1 || run.queriesSent[0] !== input.query;
+  const base: WebSearchResult = {
+    ok: true,
+    query: input.query,
+    status: ranked.length === 0 ? 'no_results' : 'ok',
+    mode,
+    contentTrust: 'untrusted_web_content',
+    applied: {
+      ...(sentDiffers ? { queries: [...run.queriesSent] } : {}),
+      category: input.category,
+      ...(input.language ? { language: input.language } : {}),
+      ...(input.freshness ? { freshness: { requested: input.freshness, providerFilter: run.timeRangeApplied } } : {}),
+      ...(includeDomains.length ? { includeDomains } : {}),
+      ...(excludeDomains.length ? { excludeDomains } : {}),
+      ...(ignoredOptions.length ? { ignoredOptions } : {})
+    },
+    sources: [],
+    evidence: [],
+    diagnostics: {
+      ranking: 'none',
+      engines: {
+        unresponsive: run.unresponsive
+          .slice(0, MAX_UNRESPONSIVE_LISTED)
+          .map((entry) => ({ engine: cut(entry.engine, ENGINE_NAME_CHARS), reason: entry.reason }))
       },
-      sources: [],
-      evidence: [],
-      diagnostics: {
-        ranking: 'none',
-        engines: {
-          unresponsive: run.unresponsive
-            .slice(0, MAX_UNRESPONSIVE_LISTED)
-            .map((entry) => ({ engine: cut(entry.engine, ENGINE_NAME_CHARS), reason: entry.reason }))
-        },
-        counts: { candidates: ranked.length, pagesAttempted: 0, pagesFetched: 0, passages: 0, sourcesWithEvidence: 0 },
-        ...(run.provider ? { provider: run.provider } : {}),
-        notes,
-        elapsedMs: Math.max(0, now() - started)
-      },
-      budget: { limit: budget.limit, estimated: 0, basis: budget.basis, omittedPassages: 0 }
-    };
-
-    const result = packDiscovery(base, ranked, input.maxResults ?? DEFAULT_MAX_RESULTS, budget.limit);
-
-    deps.logger.info('Search completed', {
-      requestId: toolCallId,
-      mode,
-      status: result.status,
-      queryChars: input.query.length,
-      ...(deps.config.logQueries ? { query: input.query } : {}),
-      cache: 'miss',
-      provider: run.provider?.used ?? 'searxng',
-      counts: { received: counts.received, candidates: ranked.length, merged: counts.merged, sources: result.sources.length },
-      ms: { total: result.diagnostics.elapsedMs },
-      budget: { limit: result.budget.limit, estimated: result.budget.estimated },
-      enginesUnresponsive: result.diagnostics.engines.unresponsive
-    });
-
-    return result;
+      counts: { candidates: ranked.length, pagesAttempted: 0, pagesFetched: 0, passages: 0, sourcesWithEvidence: 0 },
+      ...(run.provider ? { provider: run.provider } : {}),
+      notes,
+      elapsedMs: Math.max(0, now() - started)
+    },
+    budget: { limit: budget.limit, estimated: 0, basis: budget.basis, omittedPassages: 0 }
   };
+
+  const result = packDiscovery(base, ranked, input.maxResults ?? DEFAULT_MAX_RESULTS, budget.limit);
+
+  deps.logger.info('Search completed', {
+    requestId: toolCallId,
+    mode,
+    status: result.status,
+    queryChars: input.query.length,
+    ...(deps.config.logQueries ? { query: input.query } : {}),
+    cache: 'miss',
+    provider: run.provider?.used ?? 'searxng',
+    counts: { received: counts.received, candidates: ranked.length, merged: counts.merged, sources: result.sources.length },
+    ms: { total: result.diagnostics.elapsedMs },
+    budget: { limit: result.budget.limit, estimated: result.budget.estimated },
+    enginesUnresponsive: result.diagnostics.engines.unresponsive
+  });
+
+  return result;
 }
 
 /** Steps 1, 4 and 5 of the packing procedure (05) for discovery output. */
@@ -547,6 +636,8 @@ export interface SearchServices {
   readonly availability?: Availability;
   /** Present when at least one metered provider is enabled by configuration. */
   readonly meter?: Meter;
+  /** Process-wide slots and rates, built once here (02 — Limits and deadlines). */
+  readonly limits?: SearchLimits;
 }
 
 export interface SearchServiceOverrides {
@@ -559,6 +650,9 @@ export interface SearchServiceOverrides {
   readonly pricing?: PricingLoad;
   readonly meterBaseUrls?: Partial<Record<MeteredProviderName, string>>;
   readonly meterFetchFn?: typeof fetch;
+  /** Tests: a limits bundle to observe, and mode profile overrides (e.g. 300 ms deadlines). */
+  readonly limits?: SearchLimits;
+  readonly modeProfile?: ModeProfileOverride;
 }
 
 export function createSearchServices(config: AppConfig, logger: Logger, overrides: SearchServiceOverrides = {}): SearchServices {
@@ -578,6 +672,7 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
       outboundSecrets
     });
   const readiness = createReadiness({ provider, logger, now: overrides.now });
+  const limits = overrides.limits ?? createSearchLimits({ rateLimitWindowMs: config.rateLimitWindowMs, rateLimitMax: search.rateLimitMax });
 
   // Metered providers: built only when at least one is enabled by configuration. Only then is the
   // ledger opened (never created).
@@ -617,15 +712,15 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
       ...(overrides.now ? { now: overrides.now } : {}),
       outboundSecrets
     });
-    if (keys.brave) metered.brave = createBraveProvider({ meter, now: overrides.now });
-    if (keys.exa) metered.exa = createExaProvider({ meter, logger, now: overrides.now });
-    if (keys.tavily) metered.tavily = createTavilyProvider({ meter, now: overrides.now });
+    if (keys.brave) metered.brave = withMeteredSlot('brave', createBraveProvider({ meter, now: overrides.now }), limits.provider);
+    if (keys.exa) metered.exa = withMeteredSlot('exa', createExaProvider({ meter, logger, now: overrides.now }), limits.provider);
+    if (keys.tavily) metered.tavily = withMeteredSlot('tavily', createTavilyProvider({ meter, now: overrides.now }), limits.provider);
   }
 
   const availability = routedAvailability(readiness, meter);
   const executor = createRoutedExecutor({
     generalOrder: search.generalProviders,
-    searxng: createSearxngExecutor(provider, readiness),
+    searxng: createSearxngExecutor(withSearxngSlot(provider, limits.provider), readiness),
     readiness,
     meter,
     metered,
@@ -639,10 +734,69 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
     logger,
     now: overrides.now,
     candidatePolicy: overrides.candidatePolicy,
-    outboundSecrets
+    outboundSecrets,
+    limits,
+    ...(overrides.modeProfile ? { modeProfile: overrides.modeProfile } : {})
   });
 
-  return { enabled: true, readiness, provider, webSearch, availability, ...(meter ? { meter } : {}) };
+  return { enabled: true, readiness, provider, webSearch, availability, limits, ...(meter ? { meter } : {}) };
+}
+
+/**
+ * Every provider search holds a process-wide provider slot (2 in flight across all searches and
+ * routes). Only `search` is limited; the readiness probe and `describe` are not provider requests.
+ * The wait is bounded by `onWaitTimeout`'s budget; an abort while waiting rethrows the abort.
+ */
+function withProviderSlot(
+  provider: SearchProvider,
+  slots: Semaphore,
+  waitBudgetMs: (deadline: number) => number,
+  onWaitTimeout: () => Error
+): SearchProvider {
+  return {
+    name: provider.name,
+    probe: (signal) => provider.probe(signal),
+    describe: (signal) => provider.describe(signal),
+    async search(request, options) {
+      let release: () => void;
+      try {
+        release = await slots.acquire({ signal: options.signal, timeoutMs: Math.max(0, waitBudgetMs(options.deadline)) });
+      } catch (error) {
+        if (error instanceof LimitBusyError) throw onWaitTimeout();
+        throw error;
+      }
+
+      try {
+        return await provider.search(request, options);
+      } finally {
+        release();
+      }
+    }
+  };
+}
+
+/** SearXNG waits until the deadline; running out maps to the existing provider timeout error. */
+function withSearxngSlot(provider: SearchProvider, slots: Semaphore): SearchProvider {
+  return withProviderSlot(
+    provider,
+    slots,
+    (deadline) => deadline - Date.now(),
+    () => new SearchProviderError('timeout', 'No provider slot became free before the deadline.')
+  );
+}
+
+/**
+ * A metered provider waits only while the deadline still covers its timeout plus the router's margin,
+ * so a request is never dispatched (and billed) with too little time left. Timing out in the queue is
+ * reported as not dispatched: nothing reached the provider and nothing was reserved.
+ */
+function withMeteredSlot(name: MeteredProviderName, provider: SearchProvider, slots: Semaphore): SearchProvider {
+  return withProviderSlot(
+    provider,
+    slots,
+    (deadline) => deadline - Date.now() - PROVIDER_TIMEOUT_MS[name] - DEADLINE_MARGIN_MS,
+    () => new MeteredProviderError(name, 'timeout', 'provider_busy', false)
+  );
 }
 
 /** Every configured secret value; used by the privacy guard so no key can leave in a query. */
