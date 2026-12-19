@@ -324,5 +324,10 @@ test('the task file: 48 tasks, 16 categories × 3, one dev task per category, SD
   }
   assert.equal(tasks.find((task) => task.id === 'SD-1')?.split, 'dev');
   assert.ok(tasks.every((task) => task.labelStatus === 'draft'));
-  assert.ok(tasks.filter((task) => task.answerAtSnapshot).every((task) => task.answerPatterns.length === 0));
+  // A time-sensitive answer is either still open or recorded together with the date it was valid on.
+  assert.ok(
+    tasks
+      .filter((task) => task.answerAtSnapshot)
+      .every((task) => task.answerPatterns.length === 0 || /^\d{4}-\d{2}-\d{2}$/.test(task.validOn ?? ''))
+  );
 });
