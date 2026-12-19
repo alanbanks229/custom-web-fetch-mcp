@@ -1,5 +1,6 @@
 import net from 'node:net';
 
+import { tokenize } from './lexical.js';
 import { CANDIDATE_POOL_MAX } from './limits.js';
 import type { SearchCandidate } from './types.js';
 
@@ -235,31 +236,24 @@ export function rankCandidates(
 
 // ── Page selection (05 — Page selection) ──────────────────────────────────────────────────────
 
-const STOPWORDS = new Set([
-  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'but', 'by', 'can', 'do', 'does', 'for', 'from', 'how', 'i', 'if', 'in',
-  'into', 'is', 'it', 'its', 'me', 'my', 'not', 'of', 'on', 'or', 'our', 'so', 'that', 'the', 'their', 'then', 'there',
-  'these', 'this', 'to', 'vs', 'was', 'we', 'what', 'when', 'where', 'which', 'who', 'why', 'will', 'with', 'you', 'your'
-]);
-
-/** Lower-case word tokens (letters and digits), stopwords removed. A stand-in until the M4 lexical tokenizer. */
-export function tokenize(text: string): string[] {
-  return text
-    .normalize('NFKC')
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((token) => token.length > 0 && !STOPWORDS.has(token));
-}
-
-/** Distinct query terms, in first-seen order. */
+/** Distinct query terms (lexical tokenizer, query stopwords removed), in first-seen order. */
 export function queryTerms(query: string): string[] {
-  return [...new Set(tokenize(query))];
+  return [...new Set(tokenize(query, { query: true }))];
 }
 
-/** Share (0..1) of `terms` that occur in `text`; 0 when there are no terms. */
+/** Share (0..1) of `terms` found in the lexical tokens of `text`; 0 when there are no terms. */
 export function termCoverage(terms: readonly string[], text: string): number {
   if (terms.length === 0) return 0;
   const tokens = new Set(tokenize(text));
   return terms.filter((term) => tokens.has(term)).length / terms.length;
+}
+
+/** Relevance prior for page selection (05 — Page selection). Switched off for evaluation in M6-T5. */
+export const OVERLAP_FACTOR_ENABLED = true;
+
+/** 0.75 + 0.5 × (share of distinct query terms found in the tokens of title + snippet): 0.75..1.25. */
+export function overlapFactor(terms: readonly string[], candidate: Pick<SearchCandidate, 'title' | 'snippet'>): number {
+  return 0.75 + 0.5 * termCoverage(terms, `${candidate.title}\n${candidate.snippet}`);
 }
 
 /** Excerpt-aware selection thresholds (amendment 2026-12-16; evaluated in M6-T5). */
@@ -285,7 +279,10 @@ export interface NegativeCache {
 export interface SelectorOptions {
   /** Hostname diversity (hostFactor). False when includeDomains is set. */
   readonly diversity: boolean;
+  /** Distinct query terms from `queryTerms(primaryQuery)`. */
   readonly queryTerms?: readonly string[];
+  /** overlapFactor on or off (neutral 1.0); defaults to OVERLAP_FACTOR_ENABLED. */
+  readonly overlap?: boolean;
   readonly hostMemory?: HostMemory;
   readonly negativeCache?: NegativeCache;
   /** Balanced mode only: skip candidates whose provider excerpts suffice. */
@@ -307,6 +304,7 @@ const HOST_FACTORS = [1.0, 0.6, 0.3];
 
 export function createSelector(ranked: readonly RankedCandidate[], options: SelectorOptions): Selector {
   const terms = options.queryTerms ?? [];
+  const useOverlap = options.overlap ?? OVERLAP_FACTOR_ENABLED;
   const excerptOnly: RankedCandidate[] = [];
   const cachedFailures: { candidate: RankedCandidate; failure: string }[] = [];
   const pool: { candidate: RankedCandidate; prior: number }[] = [];
@@ -329,9 +327,9 @@ export function createSelector(ranked: readonly RankedCandidate[], options: Sele
       return;
     }
 
-    const overlapFactor = 0.75 + 0.5 * termCoverage(terms, `${candidate.title} ${candidate.snippet}`);
+    const overlap = useOverlap ? overlapFactor(terms, candidate) : 1;
     const memoryFactor = options.hostMemory?.factor(candidate.host) ?? 1;
-    pool.push({ candidate, prior: candidate.rrf * overlapFactor * memoryFactor });
+    pool.push({ candidate, prior: candidate.rrf * overlap * memoryFactor });
   });
 
   const eligible = pool.length;

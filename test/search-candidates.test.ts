@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { dedupeKey, defaultCandidatePolicy, normaliseUrl, rankCandidates } from '../src/search/candidates.js';
+import {
+  OVERLAP_FACTOR_ENABLED,
+  createSelector,
+  dedupeKey,
+  defaultCandidatePolicy,
+  normaliseUrl,
+  overlapFactor,
+  queryTerms,
+  rankCandidates
+} from '../src/search/candidates.js';
 import type { SearchCandidate } from '../src/search/types.js';
 
 function c(url: string, engines: string[], positions: number[], extra: Partial<SearchCandidate> = {}): SearchCandidate {
@@ -137,4 +146,37 @@ test('candidates: excerpts and provenance survive merging', () => {
   assert.deepEqual(ranked[0].excerpts, ['one', 'two']);
   assert.equal(ranked[0].provider, 'exa');
   assert.equal(ranked[0].requestId, 'r1');
+});
+
+test('candidates: selector overlapFactor is 1.25 with every query term in the title and 0.75 with none', () => {
+  assert.equal(OVERLAP_FACTOR_ENABLED, true);
+  const terms = queryTerms('How does fs.readFile handle encodings?');
+  assert.deepEqual(terms, ['fs.readfile', 'fs', 'readfile', 'read', 'file', 'handle', 'encoding']);
+  assert.equal(overlapFactor(terms, { title: 'Handle encodings in fs.readFile', snippet: '' }), 1.25);
+  assert.equal(overlapFactor(terms, { title: 'Unrelated page', snippet: 'about something else' }), 0.75);
+  // Title and snippet together; a share in between scales linearly (3 of 7 terms: fs, read, file).
+  assert.equal(overlapFactor(terms, { title: 'fs', snippet: 'read a file' }), 0.75 + 0.5 * (3 / 7));
+  assert.equal(overlapFactor([], { title: 'anything', snippet: '' }), 0.75);
+});
+
+test('candidates: with two otherwise equal candidates the better-matching one is selected first', () => {
+  // Same RRF (two engines, each at position 1), different hosts; fusion ties put the worse match first.
+  const equal = rankCandidates(
+    [[
+      c('https://a.example/page', ['e1'], [1], { title: 'Release notes', snippet: 'What changed this month' }),
+      c('https://b.example/page', ['e2'], [1], { title: 'Readiness probe', snippet: 'Configure a readiness probe' })
+    ]],
+    NO_FILTERS
+  ).ranked;
+  assert.equal(equal[0].rrf, equal[1].rrf);
+  assert.equal(equal[0].host, 'a.example', 'fusion order alone would pick a.example first');
+
+  const terms = queryTerms('readiness probe');
+  const selector = createSelector(equal, { diversity: true, queryTerms: terms });
+  assert.equal(selector.next()?.host, 'b.example');
+  assert.equal(selector.next()?.host, 'a.example');
+
+  // Switched off (M6-T5), the selector falls back to the neutral factor and fusion order.
+  const neutral = createSelector(equal, { diversity: true, queryTerms: terms, overlap: false });
+  assert.equal(neutral.next()?.host, 'a.example');
 });
