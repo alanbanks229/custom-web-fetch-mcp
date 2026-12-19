@@ -1,0 +1,50 @@
+{
+  "fixture": "08-jsonld.html",
+  "request": {},
+  "metadata": {
+    "url": "http://127.0.0.1:{PRT}/08-jsonld.html",
+    "finalUrl": "http://127.0.0.1:{PRT}/08-jsonld.html",
+    "statusCode": 200,
+    "contentType": "text/html; charset=utf-8",
+    "contentKind": "html",
+    "title": "Solar output hits record",
+    "fetchedAt": "<fetchedAt>",
+    "contentBytes": 1019,
+    "markdownChars": 166,
+    "estimatedTokens": 42
+  },
+  "pagination": "[undefined]",
+  "resultKeys": [
+    "markdown",
+    "metadata",
+    "pagination"
+  ],
+  "logs": [
+    {
+      "level": "debug",
+      "message": "Fetching URL",
+      "meta": {
+        "url": "http://127.0.0.1:{PRT}/08-jsonld.html",
+        "chunk": 0,
+        "chunkSize": 15000,
+        "timeoutMs": 5000,
+        "selector": "[undefined]",
+        "extractMain": "[undefined]",
+        "includeLinks": "[undefined]",
+        "includeImages": "[undefined]"
+      }
+    },
+    {
+      "level": "info",
+      "message": "Fetched URL successfully",
+      "meta": {
+        "url": "http://127.0.0.1:{PRT}/08-jsonld.html",
+        "finalUrl": "http://127.0.0.1:{PRT}/08-jsonld.html",
+        "status": 200,
+        "contentType": "text/html; charset=utf-8",
+        "totalChunks": 1,
+        "returnedChunk": 0
+      }
+    }
+  ]
+}

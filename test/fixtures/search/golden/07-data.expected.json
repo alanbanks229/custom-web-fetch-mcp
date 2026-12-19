@@ -1,0 +1,50 @@
+{
+  "fixture": "07-data.json",
+  "request": {},
+  "metadata": {
+    "url": "http://127.0.0.1:{PRT}/07-data.json",
+    "finalUrl": "http://127.0.0.1:{PRT}/07-data.json",
+    "statusCode": 200,
+    "contentType": "application/json",
+    "contentKind": "json",
+    "title": "[undefined]",
+    "fetchedAt": "<fetchedAt>",
+    "contentBytes": 126,
+    "markdownChars": 229,
+    "estimatedTokens": 58
+  },
+  "pagination": "[undefined]",
+  "resultKeys": [
+    "markdown",
+    "metadata",
+    "pagination"
+  ],
+  "logs": [
+    {
+      "level": "debug",
+      "message": "Fetching URL",
+      "meta": {
+        "url": "http://127.0.0.1:{PRT}/07-data.json",
+        "chunk": 0,
+        "chunkSize": 15000,
+        "timeoutMs": 5000,
+        "selector": "[undefined]",
+        "extractMain": "[undefined]",
+        "includeLinks": "[undefined]",
+        "includeImages": "[undefined]"
+      }
+    },
+    {
+      "level": "info",
+      "message": "Fetched URL successfully",
+      "meta": {
+        "url": "http://127.0.0.1:{PRT}/07-data.json",
+        "finalUrl": "http://127.0.0.1:{PRT}/07-data.json",
+        "status": 200,
+        "contentType": "application/json",
+        "totalChunks": 1,
+        "returnedChunk": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,236 @@
+[
+  {
+    "name": "http-404",
+    "path": "/missing",
+    "request": {},
+    "error": {
+      "name": "WebFetchError",
+      "type": "HTTP_ERROR",
+      "message": "Upstream responded with HTTP 404 Not Found",
+      "statusCode": 404,
+      "details": "[undefined]"
+    },
+    "logs": [
+      {
+        "level": "debug",
+        "message": "Fetching URL",
+        "meta": {
+          "url": "http://127.0.0.1:{PRT}/missing",
+          "chunk": 0,
+          "chunkSize": 15000,
+          "timeoutMs": 5000,
+          "selector": "[undefined]",
+          "extractMain": "[undefined]",
+          "includeLinks": "[undefined]",
+          "includeImages": "[undefined]"
+        }
+      }
+    ]
+  },
+  {
+    "name": "unsupported-content",
+    "path": "/image.png",
+    "request": {},
+    "error": {
+      "name": "WebFetchError",
+      "type": "UNSUPPORTED_CONTENT",
+      "message": "Unsupported content type: image/png",
+      "statusCode": "[undefined]",
+      "details": "[undefined]"
+    },
+    "logs": [
+      {
+        "level": "debug",
+        "message": "Fetching URL",
+        "meta": {
+          "url": "http://127.0.0.1:{PRT}/image.png",
+          "chunk": 0,
+          "chunkSize": 15000,
+          "timeoutMs": 5000,
+          "selector": "[undefined]",
+          "extractMain": "[undefined]",
+          "includeLinks": "[undefined]",
+          "includeImages": "[undefined]"
+        }
+      }
+    ]
+  },
+  {
+    "name": "selector-not-found",
+    "path": "/01-article.html",
+    "request": {
+      "selector": ".does-not-exist"
+    },
+    "error": {
+      "name": "WebFetchError",
+      "type": "SELECTOR_NOT_FOUND",
+      "message": "No content matched selector: .does-not-exist",
+      "statusCode": "[undefined]",
+      "details": "[undefined]"
+    },
+    "logs": [
+      {
+        "level": "debug",
+        "message": "Fetching URL",
+        "meta": {
+          "url": "http://127.0.0.1:{PRT}/01-article.html",
+          "chunk": 0,
+          "chunkSize": 15000,
+          "timeoutMs": 5000,
+          "selector": ".does-not-exist",
+          "extractMain": "[undefined]",
+          "includeLinks": "[undefined]",
+          "includeImages": "[undefined]"
+        }
+      }
+    ]
+  },
+  {
+    "name": "invalid-selector",
+    "path": "/01-article.html",
+    "request": {
+      "selector": "[["
+    },
+    "error": {
+      "name": "WebFetchError",
+      "type": "PARSE_ERROR",
+      "message": "Invalid selector: [[",
+      "statusCode": "[undefined]",
+      "details": "[undefined]"
+    },
+    "logs": [
+      {
+        "level": "debug",
+        "message": "Fetching URL",
+        "meta": {
+          "url": "http://127.0.0.1:{PRT}/01-article.html",
+          "chunk": 0,
+          "chunkSize": 15000,
+          "timeoutMs": 5000,
+          "selector": "[[",
+          "extractMain": "[undefined]",
+          "includeLinks": "[undefined]",
+          "includeImages": "[undefined]"
+        }
+      }
+    ]
+  },
+  {
+    "name": "selector-on-json",
+    "path": "/07-data.json",
+    "request": {
+      "selector": "main"
+    },
+    "error": {
+      "name": "WebFetchError",
+      "type": "PARSE_ERROR",
+      "message": "Selectors are only supported for HTML content",
+      "statusCode": "[undefined]",
+      "details": "[undefined]"
+    },
+    "logs": [
+      {
+        "level": "debug",
+        "message": "Fetching URL",
+        "meta": {
+          "url": "http://127.0.0.1:{PRT}/07-data.json",
+          "chunk": 0,
+          "chunkSize": 15000,
+          "timeoutMs": 5000,
+          "selector": "main",
+          "extractMain": "[undefined]",
+          "includeLinks": "[undefined]",
+          "includeImages": "[undefined]"
+        }
+      }
+    ]
+  },
+  {
+    "name": "chunk-out-of-range",
+    "path": "/01-article.html",
+    "request": {
+      "chunk": 5
+    },
+    "error": {
+      "name": "WebFetchError",
+      "type": "PARSE_ERROR",
+      "message": "Requested chunk 5 is out of range for 1 chunk(s)",
+      "statusCode": "[undefined]",
+      "details": "[undefined]"
+    },
+    "logs": [
+      {
+        "level": "debug",
+        "message": "Fetching URL",
+        "meta": {
+          "url": "http://127.0.0.1:{PRT}/01-article.html",
+          "chunk": 5,
+          "chunkSize": 15000,
+          "timeoutMs": 5000,
+          "selector": "[undefined]",
+          "extractMain": "[undefined]",
+          "includeLinks": "[undefined]",
+          "includeImages": "[undefined]"
+        }
+      }
+    ]
+  },
+  {
+    "name": "bad-chunk-size",
+    "path": "/01-article.html",
+    "request": {
+      "chunkSize": 0
+    },
+    "error": {
+      "name": "WebFetchError",
+      "type": "PARSE_ERROR",
+      "message": "chunkSize must be an integer between 1 and 50000",
+      "statusCode": "[undefined]",
+      "details": "[undefined]"
+    },
+    "logs": []
+  },
+  {
+    "name": "bad-timeout",
+    "path": "/01-article.html",
+    "request": {
+      "timeoutMs": 0
+    },
+    "error": {
+      "name": "WebFetchError",
+      "type": "PARSE_ERROR",
+      "message": "timeoutMs must be an integer between 1 and 5000",
+      "statusCode": "[undefined]",
+      "details": "[undefined]"
+    },
+    "logs": []
+  },
+  {
+    "name": "unsafe-private-host",
+    "path": "/01-article.html",
+    "request": {},
+    "error": {
+      "name": "WebFetchError",
+      "type": "UNSAFE_URL",
+      "message": "Access to private or reserved IPv4 ranges is not allowed",
+      "statusCode": "[undefined]",
+      "details": "[undefined]"
+    },
+    "logs": [
+      {
+        "level": "debug",
+        "message": "Fetching URL",
+        "meta": {
+          "url": "http://127.0.0.1:{PRT}/01-article.html",
+          "chunk": 0,
+          "chunkSize": 15000,
+          "timeoutMs": 5000,
+          "selector": "[undefined]",
+          "extractMain": "[undefined]",
+          "includeLinks": "[undefined]",
+          "includeImages": "[undefined]"
+        }
+      }
+    ]
+  }
+]

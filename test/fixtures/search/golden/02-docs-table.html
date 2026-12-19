@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Configuration reference - Widget Docs</title>
+  <meta property="og:title" content="Configuration reference">
+</head>
+<body>
+  <header class="site-header"><a href="/">Widget Docs</a></header>
+  <nav class="sidebar">
+    <ul>
+      <li><a href="/docs/install">Install</a></li>
+      <li><a href="/docs/config">Configuration</a></li>
+    </ul>
+  </nav>
+  <main>
+    <h1>Configuration reference</h1>
+    <p>Widget reads its settings from environment variables at startup.</p>
+    <h2>Variables</h2>
+    <table>
+      <thead>
+        <tr><th>Name</th><th>Default</th><th>Description</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>WIDGET_PORT</code></td><td>8080</td><td>TCP port to listen on.</td></tr>
+        <tr><td><code>WIDGET_HOST</code></td><td>127.0.0.1</td><td>Address to bind. Use <code>0.0.0.0</code> for all interfaces.</td></tr>
+        <tr><td><code>WIDGET_LOG</code></td><td>info</td><td>One of <em>debug</em>, <em>info</em>, <em>warn</em>.</td></tr>
+      </tbody>
+    </table>
+    <h2>Example</h2>
+    <pre><code class="language-sh">WIDGET_PORT=9000 widget serve</code></pre>
+    <div class="toc"><a href="#variables">Variables</a></div>
+  </main>
+  <footer>Copyright Widget Docs</footer>
+</body>
+</html>

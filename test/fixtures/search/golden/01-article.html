@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Understanding Backpressure | Example Engineering Blog</title>
+  <style>body { font-family: sans-serif; }</style>
+  <script>window.analytics = { track() {} };</script>
+</head>
+<body>
+  <article>
+    <h1>Understanding Backpressure</h1>
+    <p>Streams let a program process data <em>piece by piece</em> instead of loading it all into memory. When the consumer is slower than the producer, <strong>backpressure</strong> tells the producer to wait.</p>
+    <h2>Why it matters</h2>
+    <p>Without backpressure, buffered chunks pile up until the process runs out of memory. The <code>write()</code> method returns <code>false</code> when the internal buffer is full.</p>
+    <ul>
+      <li>Readable streams pause when the destination is full.</li>
+      <li>Writable streams emit <code>drain</code> when they can accept more.</li>
+    </ul>
+    <h2>A minimal example</h2>
+    <pre><code class="language-ts">import { pipeline } from 'node:stream/promises';
+
+await pipeline(source, transform, destination);
+
+// pipeline() handles backpressure and errors for you.</code></pre>
+    <h3>Handling drain by hand</h3>
+    <pre><code class="lang-js">if (!writer.write(chunk)) {
+  await once(writer, 'drain');
+}</code></pre>
+    <blockquote><p>Prefer <code>pipeline()</code> over manual <code>pipe()</code> chains.</p></blockquote>
+    <ol>
+      <li>Measure the buffer size.</li>
+      <li>Respect the return value of <code>write()</code>.</li>
+      <li>Wait for <code>drain</code>.</li>
+    </ol>
+    <p>That is all there is to it.</p>
+  </article>
+</body>
+</html>

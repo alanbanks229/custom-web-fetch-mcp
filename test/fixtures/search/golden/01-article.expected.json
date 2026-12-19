@@ -1,0 +1,50 @@
+{
+  "fixture": "01-article.html",
+  "request": {},
+  "metadata": {
+    "url": "http://127.0.0.1:{PRT}/01-article.html",
+    "finalUrl": "http://127.0.0.1:{PRT}/01-article.html",
+    "statusCode": 200,
+    "contentType": "text/html; charset=utf-8",
+    "contentKind": "html",
+    "title": "Understanding Backpressure | Example Engineering Blog",
+    "fetchedAt": "<fetchedAt>",
+    "contentBytes": 1625,
+    "markdownChars": 1026,
+    "estimatedTokens": 257
+  },
+  "pagination": "[undefined]",
+  "resultKeys": [
+    "markdown",
+    "metadata",
+    "pagination"
+  ],
+  "logs": [
+    {
+      "level": "debug",
+      "message": "Fetching URL",
+      "meta": {
+        "url": "http://127.0.0.1:{PRT}/01-article.html",
+        "chunk": 0,
+        "chunkSize": 15000,
+        "timeoutMs": 5000,
+        "selector": "[undefined]",
+        "extractMain": "[undefined]",
+        "includeLinks": "[undefined]",
+        "includeImages": "[undefined]"
+      }
+    },
+    {
+      "level": "info",
+      "message": "Fetched URL successfully",
+      "meta": {
+        "url": "http://127.0.0.1:{PRT}/01-article.html",
+        "finalUrl": "http://127.0.0.1:{PRT}/01-article.html",
+        "status": 200,
+        "contentType": "text/html; charset=utf-8",
+        "totalChunks": 1,
+        "returnedChunk": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "fixture": "02-docs-table.html",
+  "request": {},
+  "metadata": {
+    "url": "http://127.0.0.1:{PRT}/02-docs-table.html",
+    "finalUrl": "http://127.0.0.1:{PRT}/02-docs-table.html",
+    "statusCode": 200,
+    "contentType": "text/html; charset=utf-8",
+    "contentKind": "html",
+    "title": "Configuration reference",
+    "fetchedAt": "<fetchedAt>",
+    "contentBytes": 1305,
+    "markdownChars": 403,
+    "estimatedTokens": 101
+  },
+  "pagination": "[undefined]",
+  "resultKeys": [
+    "markdown",
+    "metadata",
+    "pagination"
+  ],
+  "logs": [
+    {
+      "level": "debug",
+      "message": "Fetching URL",
+      "meta": {
+        "url": "http://127.0.0.1:{PRT}/02-docs-table.html",
+        "chunk": 0,
+        "chunkSize": 15000,
+        "timeoutMs": 5000,
+        "selector": "[undefined]",
+        "extractMain": "[undefined]",
+        "includeLinks": "[undefined]",
+        "includeImages": "[undefined]"
+      }
+    },
+    {
+      "level": "info",
+      "message": "Fetched URL successfully",
+      "meta": {
+        "url": "http://127.0.0.1:{PRT}/02-docs-table.html",
+        "finalUrl": "http://127.0.0.1:{PRT}/02-docs-table.html",
+        "status": 200,
+        "contentType": "text/html; charset=utf-8",
+        "totalChunks": 1,
+        "returnedChunk": 0
+      }
+    }
+  ]
+}
