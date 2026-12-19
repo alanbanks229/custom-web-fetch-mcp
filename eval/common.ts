@@ -182,6 +182,8 @@ export interface ProviderRecord {
   readonly droppedBrave: number;
   readonly enginesResponded: readonly string[];
   readonly enginesUnresponsive: readonly { readonly engine: string; readonly reason: string }[];
+  /** Engines left out of the request by the per-engine quotas or spacing (absent when none). */
+  readonly enginesSkipped?: readonly { readonly engine: string; readonly reason: string }[];
   readonly timeRangeApplied: boolean;
   /** What the pipeline saw. */
   readonly candidates: readonly SearchCandidate[];

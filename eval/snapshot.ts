@@ -10,6 +10,7 @@ import { createDocumentService, type DocumentService, type RetrievedDocument } f
 import type { CandidatePolicy } from '../src/search/candidates.js';
 import type { EnabledSearchConfig } from '../src/search/config.js';
 import { webSearchInputSchema, type WebSearchInput, type WebSearchResult } from '../src/search/contract.js';
+import { openEngineUsageStore } from '../src/search/engine-usage.js';
 import { createSearchLimits, SEARXNG_PACER } from '../src/search/limits.js';
 import { createReadiness } from '../src/search/readiness.js';
 import { classifyFetchError } from '../src/search/retrieval.js';
@@ -141,6 +142,9 @@ export function recordingProvider(inner: SearchProvider, sink: () => RecordingSi
           droppedBrave: response.candidates.length - kept.length,
           enginesResponded: [...response.diagnostics.enginesResponded],
           enginesUnresponsive: response.diagnostics.enginesUnresponsive.map((entry) => ({ engine: entry.engine, reason: entry.reason })),
+          ...(response.diagnostics.enginesSkipped?.length
+            ? { enginesSkipped: response.diagnostics.enginesSkipped.map((entry) => ({ engine: entry.engine, reason: entry.reason })) }
+            : {}),
           timeRangeApplied: response.diagnostics.timeRangeApplied,
           candidates: kept
         });
@@ -524,13 +528,22 @@ async function main(): Promise<number> {
   }
 
   const outboundSecrets = [process.env.API_KEY, process.env.HF_TOKEN].filter((value): value is string => typeof value === 'string' && value.trim().length >= 8);
-  // Same engine etiquette as production: the process-wide pacer (>= 1 s apart, <= 300/h).
-  // No query cache, so every task's recorded response is fresh.
+  // Same engine etiquette as production: the process-wide pacer (>= 1 s apart, <= 300/h) and the
+  // persistent per-engine store shared with the MCP server. No query cache, so every task's
+  // recorded response is fresh.
+  const engineUsage = openEngineUsageStore();
+  const engineHealth = engineUsage.health();
+  if (!engineHealth.ok) {
+    console.error(`Refusing to start: the SearXNG engine usage store is not usable (${engineHealth.detail}), so engine quotas cannot be honoured.`);
+    return 1;
+  }
+
   const provider = createSearxngProvider({
     baseUrl: plan.baseUrl,
     userAgent: `web-fetch-mcp/${plan.config.serverVersion}`,
     outboundSecrets,
-    pacer: SEARXNG_PACER
+    pacer: SEARXNG_PACER,
+    engineUsage
   });
   let engines: SnapshotEngineInfo;
   try {
@@ -570,6 +583,7 @@ async function main(): Promise<number> {
       }
     }
   );
+  engineUsage.close();
   const failures = manifest.tasks.filter((task) => task.status === 'engine_failure').map((task) => task.id);
   console.log(`Done: ${manifest.tasks.length} task(s), engine failures: ${failures.length ? failures.join(', ') : 'none'}. Written to ${plan.outDir}`);
   return 0;

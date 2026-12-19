@@ -25,6 +25,8 @@ import {
   type Pacer,
   type TtlCache
 } from './limits.js';
+import { knownEnginesFor, MIN_REQUEST_TIME_MS } from './engine-limits.js';
+import type { EngineUsageStore, Reservation, SkippedEngine } from './engine-usage.js';
 import { checkOutboundQuery } from './privacy.js';
 import {
   SearchProviderError,
@@ -101,7 +103,16 @@ export interface SearxngProviderOptions {
   readonly pacer?: Pacer;
   /** Identical-query cache (in memory only). Production passes one per provider. */
   readonly cache?: TtlCache<SearchProviderResponse>;
+  /**
+   * Persistent per-engine quotas and spacing. When set, every /search names its engines explicitly
+   * (`engines=`, no `categories=`) and each HTTP attempt is charged before it is sent.
+   */
+  readonly engineUsage?: EngineUsageStore;
 }
+
+type AttemptResult =
+  | { ok: true; body: unknown; skipped: readonly SkippedEngine[] }
+  | { ok: false; error: SearchProviderError; retryable: boolean; waitMs?: number; gated?: boolean };
 
 export function createSearxngProvider(options: SearxngProviderOptions): SearchProvider {
   const fetchFn = options.fetchFn ?? fetch;
@@ -180,12 +191,76 @@ export function createSearxngProvider(options: SearxngProviderOptions): SearchPr
     return supporting * 2 >= inCategory.length;
   }
 
-  async function attempt(
-    request: SearchRequest,
-    timeRange: boolean,
+  /** Engines SearXNG runs for a category: from /config, or the known table when /config is unavailable. */
+  function enginesFor(category: string): string[] {
+    if (described) {
+      return described.info.engines.filter((engine) => engine.categories.includes(category)).map((engine) => engine.name);
+    }
+
+    return knownEnginesFor(category);
+  }
+
+  /**
+   * Chooses the engines for one HTTP attempt, charges them, and waits for their send slot.
+   *
+   * SearXNG 2026.12.12 (searx/webadapter.py, parse_generic): when the form has `engines=` naming at
+   * least one loaded engine, those engines run, PLUS every engine of any `categories=` /
+   * `category_*` parameter. So `categories` is removed and only the listed engines run. If no listed
+   * name were a loaded engine, SearXNG would fall back to the default categories; the names come from
+   * /config (enabled engines), or from the engines deploy/searxng/settings.yml enables. Bangs in the
+   * query text would also override the list; query.ts neutralises them before any request.
+   * A category with no enabled engine keeps `categories=` (SearXNG runs no engine; nothing to charge).
+   */
+  async function gate(
+    store: EngineUsageStore,
+    form: URLSearchParams,
+    category: string,
     signal: AbortSignal,
     deadline: number
-  ): Promise<{ ok: true; body: unknown } | { ok: false; error: SearchProviderError; retryable: boolean; waitMs?: number }> {
+  ): Promise<{ ok: true; skipped: readonly SkippedEngine[] } | Extract<AttemptResult, { ok: false }>> {
+    const engines = enginesFor(category);
+    if (engines.length === 0) {
+      return { ok: true, skipped: [] };
+    }
+
+    let reservation: Reservation;
+    try {
+      reservation = store.reserve({ engines, deadline, minRequestMs: MIN_REQUEST_TIME_MS });
+    } catch {
+      return {
+        ok: false,
+        error: new SearchProviderError('not_usable', 'The SearXNG engine usage store is not usable; engine quotas cannot be honoured'),
+        retryable: false,
+        gated: true
+      };
+    }
+
+    if (!reservation.ok) {
+      return {
+        ok: false,
+        error: new SearchProviderError(
+          'local_rate_limit',
+          `Every engine of this request is at its ${reservation.reason} limit`,
+          undefined,
+          reservation.retryAfterMs,
+          'engines'
+        ),
+        retryable: false,
+        gated: true
+      };
+    }
+
+    const waitMs = reservation.slot - store.now();
+    if (waitMs > 0) {
+      await sleep(waitMs, signal); // an abort rejects with the caller's reason; the charge stays
+    }
+
+    form.set('engines', reservation.included.join(','));
+    form.delete('categories');
+    return { ok: true, skipped: reservation.skipped };
+  }
+
+  async function attempt(request: SearchRequest, timeRange: boolean, signal: AbortSignal, deadline: number): Promise<AttemptResult> {
     const form = new URLSearchParams({
       q: request.query,
       format: 'json',
@@ -217,6 +292,16 @@ export function createSearxngProvider(options: SearxngProviderOptions): SearchPr
 
         throw error; // caller abort
       }
+    }
+
+    let skipped: readonly SkippedEngine[] = [];
+    if (options.engineUsage) {
+      const gated = await gate(options.engineUsage, form, request.category, signal, deadline);
+      if (!gated.ok) {
+        return gated;
+      }
+
+      skipped = gated.skipped;
     }
 
     const timeoutMs = Math.max(1, Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now()));
@@ -272,7 +357,7 @@ export function createSearxngProvider(options: SearxngProviderOptions): SearchPr
 
     try {
       const text = await readBodyCapped(response, MAX_BODY_BYTES);
-      return { ok: true, body: JSON.parse(text) };
+      return { ok: true, body: JSON.parse(text), skipped };
     } catch (error) {
       if (signal.aborted) {
         throw signal.reason ?? error;
@@ -293,6 +378,19 @@ export function createSearxngProvider(options: SearxngProviderOptions): SearchPr
     }
 
     const started = now();
+    if (options.engineUsage) {
+      // The engine list comes from /config (local; not an engine request). Failure falls back to the
+      // known engines of the category.
+      const budgetMs = Math.min(DESCRIBE_TIMEOUT_MS, deadline - Date.now() - MIN_REQUEST_TIME_MS);
+      if (budgetMs > 0) {
+        await describe(AbortSignal.any([signal, AbortSignal.timeout(budgetMs)])).catch(() => undefined);
+      }
+
+      if (signal.aborted) {
+        throw signal.reason;
+      }
+    }
+
     const timeRange = timeRangeDecision(request);
     const key = JSON.stringify([request.query.trim(), request.category, request.language ?? '', request.freshness ?? '', timeRange]);
     const hit = options.cache?.get(key);
@@ -314,7 +412,11 @@ export function createSearxngProvider(options: SearxngProviderOptions): SearchPr
         waitMs ??= Math.round(RETRY_BASE_MS * (0.5 + random()));
         if (deadline - Date.now() >= waitMs + 1_000) {
           await sleep(waitMs, signal);
-          result = await attempt(request, timeRange, signal, deadline);
+          const retried = await attempt(request, timeRange, signal, deadline);
+          // A retry the engine limits do not allow keeps the original failure.
+          if (retried.ok || !retried.gated) {
+            result = retried;
+          }
         }
       }
     }
@@ -323,7 +425,7 @@ export function createSearxngProvider(options: SearxngProviderOptions): SearchPr
       throw result.error;
     }
 
-    const parsed = parseResults(result.body, request, timeRange, now(), started, described?.info.version);
+    const parsed = withSkipped(parseResults(result.body, request, timeRange, now(), started, described?.info.version), result.skipped);
     // Only answers with results are cached, so an engine outage never pins an empty answer.
     if (options.cache && parsed.candidates.length > 0) {
       options.cache.set(key, parsed);
@@ -496,6 +598,17 @@ function parseResults(
       latencyMs: Math.max(0, now - started),
       timeRangeApplied
     }
+  };
+}
+
+function withSkipped(response: SearchProviderResponse, skipped: readonly SkippedEngine[]): SearchProviderResponse {
+  if (skipped.length === 0) {
+    return response;
+  }
+
+  return {
+    ...response,
+    diagnostics: { ...response.diagnostics, enginesSkipped: skipped.map((entry) => ({ engine: cut(entry.engine, 60), reason: entry.reason })) }
   };
 }
 

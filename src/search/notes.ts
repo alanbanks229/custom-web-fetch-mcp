@@ -17,5 +17,7 @@ export const NOTES = {
   primaryFailed: () => 'The primary query failed; results come from the alternate queries.',
   freshnessNotFiltered: () => 'Results were not filtered by date (not supported for this category).',
   alternatesNotSentToMetered: () => 'Alternate queries are not sent to credit-metered providers; only the primary query was used.',
+  enginesSkipped: (entries: readonly string[]) =>
+    `Some search engines were left out to stay within their rate limits: ${entries.join(', ')}.`,
   meteredFallback: () => 'The preferred search provider was unavailable or returned too little; another provider was used.'
 } as const;

@@ -45,6 +45,7 @@ import { createBraveProvider } from './brave-provider.js';
 import { METERED_PROVIDERS, type MeteredProviderName } from './config.js';
 import { createExaProvider } from './exa-provider.js';
 import { openLedger, type UsageLedger } from './ledger.js';
+import { defaultEngineUsageStore, type EngineUsageStore } from './engine-usage.js';
 import { clientKeyFor, createMeter, MeteredProviderError, PROVIDER_TIMEOUT_MS, type Meter } from './meter.js';
 import { loadPricing, type PricingLoad } from './pricing.js';
 import { createRoutedExecutor, DEADLINE_MARGIN_MS, routedAvailability } from './router.js';
@@ -825,11 +826,21 @@ export function searxngFailureToToolError(error: SearchProviderError, readiness:
       const retryAfterSeconds = String(Math.max(1, Math.ceil((error.retryAfterMs ?? 1_000) / 1_000)));
       return new SearchToolError(
         'SEARCH_RATE_LIMITED',
-        `This server's hourly cap on free search-engine requests is reached; retry in ${retryAfterSeconds} s.`,
+        error.limit === 'engines'
+          ? `Every search engine for this request is at its rate limit (quota or spacing); retry in ${retryAfterSeconds} s.`
+          : `This server's hourly cap on free search-engine requests is reached; retry in ${retryAfterSeconds} s.`,
         true,
         { scope: 'engines', retryAfterSeconds }
       );
     }
+    case 'not_usable':
+      // Engine usage store unusable: quotas cannot be honoured, so SearXNG is not used (fail closed).
+      return new SearchToolError(
+        'SEARCH_UNAVAILABLE',
+        'Search backend is not available: the engine usage store cannot be opened or written, so engine quotas cannot be honoured.',
+        false,
+        { state: 'unavailable', reason: 'engine_usage_store' }
+      );
     case 'bad_request':
       return new SearchToolError('SEARCH_PROVIDER_ERROR', 'Search backend rejected the request as invalid.', false, { kind: 'bad_request' });
     case 'server_error':
@@ -897,6 +908,7 @@ export function createSearxngExecutor(provider: SearchProvider, readiness: Readi
 
     const responses: SearchCandidate[][] = settled.map((s) => (s.status === 'fulfilled' ? [...s.value.candidates] : []));
     const unresponsive = new Map<string, EngineFailureReason>();
+    const skipped = new Map<string, 'quota' | 'spacing'>();
     let timeRangeApplied = false;
     for (const s of settled) {
       if (s.status !== 'fulfilled') continue;
@@ -904,7 +916,17 @@ export function createSearxngExecutor(provider: SearchProvider, readiness: Readi
       for (const entry of s.value.diagnostics.enginesUnresponsive) {
         if (!unresponsive.has(entry.engine)) unresponsive.set(entry.engine, entry.reason);
       }
+      for (const entry of s.value.diagnostics.enginesSkipped ?? []) {
+        if (!skipped.has(entry.engine)) skipped.set(entry.engine, entry.reason);
+      }
     }
+
+    // Engine names come from SearXNG's /config (this server's own deployment); only plain names are echoed.
+    const skippedNames = [...skipped]
+      .filter(([engine]) => /^[a-z0-9][a-z0-9 ._-]{0,39}$/i.test(engine))
+      .slice(0, 8)
+      .map(([engine, reason]) => `${engine} (${reason})`);
+    if (skippedNames.length > 0) notes.push(NOTES.enginesSkipped(skippedNames));
 
     return {
       responses,
@@ -965,7 +987,12 @@ export async function searchHealth(search: SearchServices, config: AppConfig): P
     enabled: true,
     state: searxngReady || meteredUsable ? 'ready' : state.kind,
     reason: searxngReady || meteredUsable ? null : 'reason' in state ? state.reason : null,
-    searxng: { state: state.kind, ...('reason' in state ? { reason: state.reason } : {}) },
+    searxng: {
+      state: state.kind,
+      ...('reason' in state ? { reason: state.reason } : {}),
+      // Engine quotas: when not usable, SearXNG searches are refused (fail closed).
+      ...(search.engineUsage ? { engineUsage: search.engineUsage.health().ok ? 'ok' : 'not_usable' } : {})
+    },
     lastProbeAt: current.checkedAt !== undefined ? new Date(current.checkedAt).toISOString() : null,
     ...(provider ? { provider } : {}),
     ...(providers.length ? { providers } : {}),
@@ -986,6 +1013,8 @@ export interface SearchServices {
   readonly meter?: Meter;
   /** Process-wide slots and rates, built once here (02 — Limits and deadlines). */
   readonly limits?: SearchLimits;
+  /** SearXNG per-engine quotas and spacing (absent when a test disables it or injects a provider). */
+  readonly engineUsage?: EngineUsageStore;
 }
 
 export interface SearchServiceOverrides {
@@ -1007,6 +1036,11 @@ export interface SearchServiceOverrides {
   readonly searxngPacer?: Pacer | null;
   /** SearXNG identical-query cache; defaults to a fresh in-memory cache. `null` disables (tests only). */
   readonly searxngCache?: TtlCache<SearchProviderResponse> | null;
+  /**
+   * SearXNG per-engine quotas and spacing; defaults to the persistent store at the fixed path (under
+   * the test runner: a private in-memory store). `null` disables (tests only).
+   */
+  readonly searxngEngineUsage?: EngineUsageStore | null;
 }
 
 export function createSearchServices(config: AppConfig, logger: Logger, overrides: SearchServiceOverrides = {}): SearchServices {
@@ -1016,6 +1050,15 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
   }
 
   const outboundSecrets = collectSecrets(config);
+  let engineUsage: EngineUsageStore | undefined;
+  if (!overrides.provider && overrides.searxngEngineUsage !== null) {
+    engineUsage = overrides.searxngEngineUsage ?? defaultEngineUsageStore();
+    const health = engineUsage.health();
+    if (!health.ok) {
+      logger.error('SearXNG searches are refused: engine usage store not usable', { detail: health.detail });
+    }
+  }
+
   const provider =
     overrides.provider ??
     createSearxngProvider({
@@ -1027,7 +1070,8 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
       ...(overrides.searxngPacer === null ? {} : { pacer: overrides.searxngPacer ?? SEARXNG_PACER }),
       ...(overrides.searxngCache === null
         ? {}
-        : { cache: overrides.searxngCache ?? new TtlCache<SearchProviderResponse>(SEARXNG_CACHE_TTL_MS, SEARXNG_CACHE_MAX_ENTRIES, overrides.now) })
+        : { cache: overrides.searxngCache ?? new TtlCache<SearchProviderResponse>(SEARXNG_CACHE_TTL_MS, SEARXNG_CACHE_MAX_ENTRIES, overrides.now) }),
+      ...(engineUsage ? { engineUsage } : {})
     });
   const readiness = createReadiness({ provider, logger, now: overrides.now });
   const limits = overrides.limits ?? createSearchLimits({ rateLimitWindowMs: config.rateLimitWindowMs, rateLimitMax: search.rateLimitMax });
@@ -1103,7 +1147,7 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
     }
   });
 
-  return { enabled: true, readiness, provider, webSearch, availability, limits, ...(meter ? { meter } : {}) };
+  return { enabled: true, readiness, provider, webSearch, availability, limits, ...(meter ? { meter } : {}), ...(engineUsage ? { engineUsage } : {}) };
 }
 
 /**

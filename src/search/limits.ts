@@ -281,6 +281,8 @@ export function createDeadline(ms: number, parentSignal?: AbortSignal, now: () =
 // requests to SearXNG is the pacing each upstream engine sees. The values follow the strictest
 // documented limit among the default-enabled engines (docs/web-search/03-searxng-deployment.md,
 // "Engine terms and rate limits"); unmetered engines are not assumed to be unlimited.
+// Per-engine quotas and spacing, persistent across restarts and shared with eval:snapshot, are in
+// engine-limits.ts and engine-usage.ts; this in-memory pacer stays as a process-wide floor.
 
 /** Minimum spacing between SearXNG /search requests, process-wide. */
 export const SEARXNG_MIN_INTERVAL_MS = 1_000;
