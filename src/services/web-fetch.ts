@@ -11,7 +11,10 @@ export interface WebFetchResult {
   readonly pagination?: WebFetchPagination;
 }
 
-export interface WebFetchRequest extends ConversionOptions {
+/** web_fetch never offers the search-only conversion flags. */
+type WebFetchConversionOptions = Omit<ConversionOptions, 'extractMetadata' | 'flattenLayoutTables'>;
+
+export interface WebFetchRequest extends WebFetchConversionOptions {
   readonly url: string;
   readonly chunk?: number;
   readonly chunkSize?: number;
@@ -46,7 +49,7 @@ export interface WebFetchServiceOptions {
   readonly documentService?: DocumentService;
 }
 
-interface ResolvedWebFetchRequest extends ConversionOptions {
+interface ResolvedWebFetchRequest extends WebFetchConversionOptions {
   readonly url: string;
   readonly chunk: number;
   readonly chunkSize: number;

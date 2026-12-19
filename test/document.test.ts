@@ -367,3 +367,39 @@ test('web_fetch calls the document service with the caller conversion options an
     estimatedTokens: 3
   });
 });
+
+test('document service passes extractMetadata and flattenLayoutTables to the converter', async (t) => {
+  const html = `<!doctype html><html><head><title>Board</title>
+    <script type="application/ld+json">{"@type":"NewsArticle","datePublished":"2024-04-04","dateModified":"2024-04-05T06:07:08Z"}</script>
+    <link rel="canonical" href="/canonical"></head>
+    <body><main><h1>Board</h1><table><tr><td>1.</td><td>First</td></tr><tr><td></td><td>Second</td></tr></table></main></body></html>`;
+  const { server, baseUrl } = await startHttpServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html' }).end(html);
+  });
+  t.after(() => stopHttpServer(server));
+
+  const documents = createDocumentService(config, logger, { allowPrivateHosts: true });
+  const url = `${baseUrl}/page`;
+
+  const plain = await documents({ url, timeoutMs: 2_000 });
+  assert.equal('metadata' in plain, false);
+  assert.match(plain.markdown, /<table>/);
+
+  const search = await documents({ url, timeoutMs: 2_000, extractMetadata: true, flattenLayoutTables: true });
+  assert.deepEqual(search.metadata, {
+    publishedAt: '2024-04-04',
+    dateSource: 'json-ld',
+    modifiedAt: '2024-04-05T06:07:08.000Z',
+    canonicalUrl: `${baseUrl}/canonical`
+  });
+  assert.equal(search.markdown, '# Board\n\n1\\. | First\n\nSecond');
+  assert.deepEqual(search.quality, { chars: search.markdown.length, thin: true });
+
+  const metadataOnly = await documents({ url, timeoutMs: 2_000, extractMetadata: true });
+  assert.equal(metadataOnly.markdown, plain.markdown);
+  assert.equal(metadataOnly.metadata?.dateSource, 'json-ld');
+
+  const flattenOnly = await documents({ url, timeoutMs: 2_000, flattenLayoutTables: true });
+  assert.equal(flattenOnly.markdown, search.markdown);
+  assert.equal('metadata' in flattenOnly, false);
+});

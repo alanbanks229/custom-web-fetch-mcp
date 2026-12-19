@@ -1,6 +1,6 @@
 import type { AppConfig } from '../config.js';
 import type { Logger } from '../utils/logger.js';
-import { convertToMarkdown, type ConversionOptions } from './converter.js';
+import { convertToMarkdown, type ConversionOptions, type PageMetadata } from './converter.js';
 import { WebFetchError, toWebFetchError } from './errors.js';
 import { fetchUrl, type ContentKind } from './fetcher.js';
 import { tokenizeMarkdownBlocks } from './web-fetch.js';
@@ -21,9 +21,9 @@ export interface DocumentRequest extends ConversionOptions {
   readonly maxBytes?: number;
   /** Caller cancellation: the fetch stops and throws `ABORTED`. The timeout still applies. */
   readonly signal?: AbortSignal;
-  /** Accepted for the M3-T2 converter feature; no effect until it exists. Default false. */
+  /** Read publication dates and the canonical URL into `metadata`. Default false (search only). */
   readonly extractMetadata?: boolean;
-  /** Accepted for the M3-T2 converter feature; no effect until it exists. Default false. */
+  /** Turn header-less layout tables into text lines. Default false (search only). */
   readonly flattenLayoutTables?: boolean;
   /** Truncate at a block boundary; default unlimited. */
   readonly maxMarkdownChars?: number;
@@ -40,13 +40,8 @@ export interface RetrievedDocument {
   readonly statusCode: number;
   readonly fetchedAt: string;
   readonly contentBytes: number;
-  readonly metadata?: {
-    readonly publishedAt?: string;
-    readonly modifiedAt?: string;
-    readonly canonicalUrl?: string;
-    /** Which tag supplied publishedAt. */
-    readonly dateSource?: string;
-  };
+  /** Present only when `extractMetadata` was true; each field only when the page stated it validly. */
+  readonly metadata?: PageMetadata;
   readonly truncated: boolean;
   readonly quality: { readonly chars: number; readonly thin: boolean };
 }
@@ -98,7 +93,9 @@ export function createDocumentService(
         selector: request.selector,
         extractMain: request.extractMain,
         includeLinks: request.includeLinks,
-        includeImages: request.includeImages
+        includeImages: request.includeImages,
+        extractMetadata: request.extractMetadata,
+        flattenLayoutTables: request.flattenLayoutTables
       });
     } catch (error) {
       throw toWebFetchError(error, 'PARSE_ERROR');
@@ -116,6 +113,7 @@ export function createDocumentService(
       statusCode: fetched.status,
       fetchedAt: fetched.fetchedAt,
       contentBytes: fetched.contentBytes,
+      ...(converted.metadata ? { metadata: converted.metadata } : {}),
       truncated,
       quality: {
         chars: markdown.length,
