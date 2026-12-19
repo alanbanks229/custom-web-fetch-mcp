@@ -104,6 +104,29 @@ function piecesOf(part: string): string[] {
   return pieces;
 }
 
+/** Per-call cache for ranking: compound → its stemmed tokens. Bounded by the distinct compounds of the input. */
+type CompoundCache = Map<string, readonly string[]>;
+
+/** Same tokens as `tokenize(text)`, visited one by one with repeated compounds expanded once. Returns the count. */
+function forEachToken(text: string, cache: CompoundCache, visit: (token: string) => void): number {
+  let count = 0;
+  for (const match of text.normalize('NFKC').matchAll(COMPOUND)) {
+    const compound = match[0];
+    let tokens = cache.get(compound);
+    if (!tokens) {
+      const raw: string[] = [];
+      expandCompound(compound, raw);
+      tokens = raw.map(stem);
+      cache.set(compound, tokens);
+    }
+
+    count += tokens.length;
+    for (const token of tokens) visit(token);
+  }
+
+  return count;
+}
+
 /** A compound containing CJK: CJK runs become character bigrams, the rest is tokenized as usual. */
 function expandMixed(compound: string, out: string[]): void {
   let run: string[] = [];
@@ -198,6 +221,9 @@ function phraseKey(text: string): string {
  */
 export function isNavigationLike(chunk: Chunk): boolean {
   if (chunk.kind === 'code' || chunk.kind === 'table') return false;
+  let newlines = 0;
+  for (let i = chunk.text.indexOf('\n'); i >= 0 && newlines < 4; i = chunk.text.indexOf('\n', i + 1)) newlines += 1;
+  if (newlines < 4) return false; // fewer than 5 lines
   let lines = 0;
   let characters = 0;
   for (const raw of chunk.text.split('\n')) {
@@ -240,19 +266,20 @@ export function rankLexical(
   const navPenalty = options.navPenalty ?? NAV_PENALTY_ENABLED;
   const termCount = terms.length;
 
-  // Field counts for query terms only; heading and title token counts are cached by string.
-  const fieldCache = new Map<string, Float64Array>();
-  const countTerms = (tokens: readonly string[], into: Float64Array, weight: number) => {
-    for (const token of tokens) {
+  // Counts for query terms only. Compounds are expanded once per call; heading and title counts
+  // are cached by string.
+  const compounds: CompoundCache = new Map();
+  const countTerms = (text: string, into: Float64Array): number =>
+    forEachToken(text, compounds, (token) => {
       const index = termIndex.get(token);
-      if (index !== undefined) into[index] += weight;
-    }
-  };
+      if (index !== undefined) into[index] += 1;
+    });
+  const fieldCache = new Map<string, Float64Array>();
   const fieldCounts = (key: string, text: string): Float64Array => {
     let counts = fieldCache.get(key);
     if (!counts) {
       counts = new Float64Array(termCount);
-      countTerms(tokenize(text), counts, 1);
+      countTerms(text, counts);
       fieldCache.set(key, counts);
     }
 
@@ -266,10 +293,9 @@ export function rankLexical(
   docs.forEach((doc, d) => {
     const counts = new Float64Array(termCount);
     if (termCount > 0) {
-      const body = tokenize(doc.chunk.text);
-      lengths[d] = body.length;
-      totalLength += body.length;
-      countTerms(body, counts, 1);
+      const length = countTerms(doc.chunk.text, counts);
+      lengths[d] = length;
+      totalLength += length;
       const heading = fieldCounts(`h\u0000${doc.chunk.headingPath.join('\u0000')}`, doc.chunk.headingPath.join('\n'));
       const title = fieldCounts(`t\u0000${doc.title}`, doc.title);
       for (let t = 0; t < termCount; t += 1) {

@@ -227,10 +227,18 @@ test('lexical BM25: 3,000 passages are ranked in under 150 ms, deterministically
   }
 
   const queries = ['node fs.readFile default encoding returns buffer', 'readFile utf8 "raw buffer"'];
-  const started = performance.now();
-  const result = rankLexical(queries, docs);
-  const elapsed = performance.now() - started;
-  assert.equal(result.ranked.length, 3_000);
-  assert.ok(elapsed < 150, `${elapsed.toFixed(1)} ms`);
-  assert.deepEqual(rankLexical(queries, docs), result);
+  // Best of three: `npm test` runs test files in parallel, so a single sample measures the
+  // scheduler as much as the ranker (~40 ms alone on the development machine).
+  const runs: { elapsed: number; result: ReturnType<typeof rankLexical> }[] = [];
+  for (let i = 0; i < 3; i += 1) {
+    const started = performance.now();
+    const result = rankLexical(queries, docs);
+    runs.push({ elapsed: performance.now() - started, result });
+  }
+
+  const best = Math.min(...runs.map((run) => run.elapsed));
+  assert.equal(runs[0].result.ranked.length, 3_000);
+  assert.ok(best < 150, `${best.toFixed(1)} ms`);
+  assert.deepEqual(runs[1].result, runs[0].result);
+  assert.deepEqual(runs[2].result, runs[0].result);
 });
