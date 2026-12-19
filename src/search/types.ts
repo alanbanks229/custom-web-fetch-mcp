@@ -59,6 +59,8 @@ export interface ProviderDiagnostics {
   readonly requestId?: string;
   /** SearXNG only: served from the in-memory identical-query cache (no upstream request). */
   readonly cached?: boolean;
+  /** SearXNG only: engines left out of the request to respect their quota or spacing. */
+  readonly enginesSkipped?: readonly { readonly engine: string; readonly reason: 'quota' | 'spacing' }[];
 }
 
 export interface SearchProviderResponse {
@@ -120,7 +122,9 @@ export class SearchProviderError extends Error {
     message: string,
     readonly status?: number,
     /** `local_rate_limit` only: when the local cap frees a slot. */
-    readonly retryAfterMs?: number
+    readonly retryAfterMs?: number,
+    /** `local_rate_limit` only: 'engines' when every engine of the request is at its own limit. */
+    readonly limit?: 'hourly' | 'engines'
   ) {
     super(message);
     this.name = 'SearchProviderError';

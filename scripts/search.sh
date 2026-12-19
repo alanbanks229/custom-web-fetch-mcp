@@ -181,7 +181,7 @@ cmd_engines() {
     fail "SearXNG is not ready. Run: npm run search:status"
   fi
 
-  curl -s -m 10 "$BASE_URL/config" | INCLUDE_DISABLED="$include_disabled" BASE_URL="$BASE_URL" node -e '
+  curl -s -m 10 "$BASE_URL/config" | INCLUDE_DISABLED="$include_disabled" BASE_URL="$BASE_URL" REPO_ROOT="$REPO_ROOT" node -e '
 const base = process.env.BASE_URL;
 const includeDisabled = process.env.INCLUDE_DISABLED === "true";
 const queries = { general: "open source software", news: "open source software", it: "http client", science: "information retrieval" };
@@ -189,6 +189,15 @@ let s = ""; process.stdin.on("data", d => s += d).on("end", async () => {
   const config = JSON.parse(s);
   const engines = (config.engines || []).filter(e => includeDisabled || e.enabled);
   const sleep = ms => new Promise(r => setTimeout(r, ms));
+  console.log("Note: each run sends one search request to every engine listed below; they count against each engine quota (e.g. mwmbl 1,000/month).");
+  // Record the requests in the engine usage store first, so the server and eval see them.
+  const cli = require("path").join(process.env.REPO_ROOT || ".", "src/cli/searxng-engine-usage.ts");
+  if (engines.length > 0 && require("fs").existsSync(cli)) {
+    try {
+      require("child_process").execFileSync(process.execPath, ["--no-warnings", "--import", "tsx", cli, ...engines.flatMap(e => ["--record", e.name + "=1"])],
+        { cwd: process.env.REPO_ROOT, stdio: ["ignore", "inherit", "inherit"] });
+    } catch { console.log("Warning: these requests could not be recorded in the engine usage store (npm run search:engine-usage)."); }
+  }
   const rows = [];
   for (const engine of engines) {
     const category = (engine.categories || []).find(c => queries[c]) || "general";

@@ -22,6 +22,7 @@
     "search:rollback": "bash scripts/search.sh rollback",
     "test:live": "node --test --import tsx live/searxng.live.ts",
     "search:usage": "node --no-warnings --import tsx src/cli/search-usage.ts",
+    "search:engine-usage": "node --no-warnings --import tsx src/cli/searxng-engine-usage.ts",
     "eval:snapshot": "tsx eval/snapshot.ts",
     "eval:score": "tsx eval/score.ts",
     "eval:typecheck": "tsc -p tsconfig.eval.json"
