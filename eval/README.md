@@ -51,7 +51,43 @@ Each category has one `dev` task (the `-1` task, fixed rule; SD-1 was already us
 3. Set `labelStatus: "frozen"` and commit `M4-T5: freeze evaluation labels`.
 4. Only then run `eval:score`. Any later label change is listed with its reason and every variant is re-scored.
 
-Optional fields: `answerMode`, `answerAtSnapshot`, `validOn`, `timeSensitive`, `sourceTask` (source only), `minHosts`, `senses`/`minSenses` (ambiguous queries), `expectNoAnswer` and `criteria` (judged by hand or in M7-T2).
+Optional fields: `answerMode`, `answerAtSnapshot`, `validOn`, `timeSensitive`, `sourceTask` (source only), `navigational` (success is reaching the source; no answer patterns), `minHosts`, `senses`/`minSenses` (ambiguous queries), `expectNoAnswer` and `criteria` (judged by hand or in M7-T2), `unsupportedOn` (arms `searxng`, `exa`, `combined` with no engine for the category: reported as "unsupported", not as a failure or a success), and the rubric fields `facets`, `sides`, `sourceMix`, `windowDays` (see Supplementary set).
+
+### Core labels frozen (2026-12-19)
+
+All 48 core tasks are `frozen`. Owner-approved changes to the draft labels:
+
+- PE-1, PE-2, SR-2, CS-2: kept as drafted (PE-1 accepts old and new Node behaviour; CS-2 needs both halves).
+- GH-3: `navigational: true`; success is reaching `github.com/modelcontextprotocol/typescript-sdk`, no answer pattern.
+- RN-1: answer recorded, `validOn` 2026-12-19: the latest flight is Flight 15 (2026-11-13; Ship 42 caught by the tower, Booster 22 offshore splashdown). Both the flight and its outcome must appear (`answerMode: "all"`). Flight 16 is scheduled no earlier than 2026-12-20 21:00 UTC; a snapshot taken after it launches makes this answer stale.
+- RN-3: rubric scoring (no answer pattern): facets for at least two dated releases with their labs, `sourceMix` of lab announcement domains, `windowDays` 7.
+- RN-1, RN-2, RN-3: `unsupportedOn: ["searxng"]` (SearXNG has no news engine).
+- SR-3: `expectSources` accepts any host of the paper: the DOI (dl.acm.org, doi.org), the author copy (cormack.uwaterloo.ca, plg.uwaterloo.ca/~gvcormac) and its Semantic Scholar id. The broad `dl.acm.org` and `semanticscholar.org` entries were replaced by these paper-specific ones.
+- NF-2: `github.com/valkey-io/valkey` added (`valkey.conf`: "default is 6379", `port 6379`).
+- `reviewFlag` removed (review done); `labelCheck` kept as the audit trail.
+
+No task was removed. Any later change is listed here with its reason, and every variant is re-scored.
+
+Post-freeze label fixes (2026-12-19, review, before any run scored these tasks):
+
+- RN-1: the outcome pattern matched earlier booster catches and splashdowns and forward-looking text, so with `answerMode: "all"` a Flight 15 preview plus any old catch passed. It now needs Ship 42 / Booster 22, or a ship (not booster) caught in past tense. The flight pattern also accepts "fifteenth".
+- SR-3: `expectSources` adds the Google Research page (`research.google/pubs/pub36196` and the slug URL it redirects to) and legacy ACM `citation.cfm?id=1572114` URLs.
+- X-CO-2 `hn-thread`: `N points by user` (HN item format) instead of any "N comments". X-CM-2 `separated`: `team Blind` and first-person interview reports at Anthropic instead of bare "Blind" and "my experience".
+
+## Supplementary set
+
+`eval/tasks-supplementary.jsonl`: 24 rubric-scored tasks (`set: "supplementary"`, ids `X-`), six categories of four: exploratory (`X-EX`), community opinion (`X-CO`), adoption (`X-AD`), comparison (`X-CP`), current information (`X-CU`), company (`X-CM`). `X-*-1` is `dev`, the other three `heldout`. Labels written from primary sources before any run and frozen 2026-12-19. Reported separately from core, never pooled. `loadTasks()` still loads core only; `loadTasks({ set: "supplementary" | "all" })` loads the rest (ids must be unique across both files).
+
+Per task: `facets` (2-4 points good evidence should cover; `patterns` are case-insensitive hints, any match, and a human confirms), `sides` (exactly two opposing positions, for consensus/disagreement tasks), `sourceMix` (`types` that should appear; `primaryDomains` are the authoritative hosts, optionally with a path prefix, and everything else counts as secondary or anecdotal, which keeps official and anecdotal evidence separable for `X-CM`), `windowDays` (time-sensitive tasks), `validOn` (recorded values). `expectSources` and `answerPatterns` are empty.
+
+Measures (scorer extension pending): facet coverage, perspectives (sides present), source diversity and types, freshness against `windowDays`, authority (primary vs other domains), citation accuracy, context efficiency. Relevance and authority need human judgement; no LLM-only judgement is reported as a result.
+
+Current information (`X-CU`, run planned 2026-12-20):
+
+- X-CU-1, X-CU-2, X-CU-3: recorded values, `validOn` 2026-12-19, chosen because none changes before 2026-12-20: Kubernetes 1.38 (2026-12-16; 1.39 not due before 2027), November 2026 CPI 3.7% year over year, -0.1% month (released 2026-12-10; next release 2027-01-13), Ethereum Fusaka (2025-12-03; Glamsterdam expected 2027-01-26). X-CU-3's window is 425 days, not one year, because Fusaka is about 12.5 months old at the run.
+- X-CU-4 (and core RN-3): value-agnostic facets: a release tied to its lab, a second model, a release date near a release verb, a lab announcement page among the sources.
+
+X-AD-1 and X-AD-3 also record the latest survey edition (Stack Overflow 2026, State of JS 2025) with `validOn` 2026-12-19.
 
 ## Retention
 

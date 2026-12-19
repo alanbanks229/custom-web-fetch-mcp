@@ -12,11 +12,37 @@ import type { ProviderInfo, SearchCandidate } from '../src/search/types.js';
 
 export const EVAL_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const TASKS_FILE = path.join(EVAL_DIR, 'tasks.jsonl');
+export const SUPPLEMENTARY_TASKS_FILE = path.join(EVAL_DIR, 'tasks-supplementary.jsonl');
 export const SNAPSHOTS_DIR = path.join(EVAL_DIR, 'snapshots');
 export const REPORTS_DIR = path.join(EVAL_DIR, 'reports');
 
 export type Split = 'dev' | 'heldout';
 export type SplitOption = Split | 'all';
+
+/** Core: the original 48 tasks. Supplementary: the 24 rubric-scored X- tasks. Reported separately, never pooled. */
+export type TaskSet = 'core' | 'supplementary';
+export type TaskSetOption = TaskSet | 'all';
+
+/** Evaluation arms a task can be marked unsupported on (no engine exists for its category there). */
+export const EVAL_ARMS = ['searxng', 'exa', 'combined'] as const;
+export type EvalArm = (typeof EVAL_ARMS)[number];
+
+export const SOURCE_TYPES = ['official', 'community', 'blog', 'survey', 'news', 'academic', 'company'] as const;
+export type SourceType = (typeof SOURCE_TYPES)[number];
+
+/** A point a good evidence set should cover. Patterns are case-insensitive hints (any match); a human confirms. */
+export interface Facet {
+  readonly id: string;
+  readonly description: string;
+  readonly patterns: readonly string[];
+}
+
+export interface SourceMix {
+  /** Source types that should appear among the evidence. */
+  readonly types: readonly SourceType[];
+  /** Authoritative (primary) domains for this task; other domains count as secondary or anecdotal. */
+  readonly primaryDomains: readonly string[];
+}
 
 export type TaskArgs = Partial<
   Pick<WebSearchInput, 'mode' | 'category' | 'freshness' | 'includeDomains' | 'excludeDomains' | 'alternateQueries' | 'language'>
@@ -50,11 +76,61 @@ export interface EvalTask {
   readonly split: Split;
   readonly labelStatus: 'draft' | 'reviewed' | 'frozen';
   readonly notes?: string;
+  /** Filled in by parseTasks ('core' when absent in the file). */
+  readonly set?: TaskSet;
+  /** Success is reaching the expected source; there is no answer to find. */
+  readonly navigational?: boolean;
+  /** Arms with no engine for this category: scored "unsupported", not as a failure or a success. */
+  readonly unsupportedOn?: readonly EvalArm[];
+  /** Rubric scoring (1-6 facets). */
+  readonly facets?: readonly Facet[];
+  /** Consensus/disagreement tasks: exactly two opposing positions that should both appear. */
+  readonly sides?: readonly Facet[];
+  readonly sourceMix?: SourceMix;
+  /** Evidence older than this many days before the run counts as stale. */
+  readonly windowDays?: number;
 }
 
 const MODES = new Set(['discovery', 'balanced', 'deep']);
+const LABEL_STATUSES = new Set(['draft', 'reviewed', 'frozen']);
+const ARMS = new Set<string>(EVAL_ARMS);
+const TYPES = new Set<string>(SOURCE_TYPES);
 
-export function parseTasks(text: string): EvalTask[] {
+function compiles(pattern: unknown): boolean {
+  if (typeof pattern !== 'string' || !pattern) return false;
+  try {
+    new RegExp(pattern, 'i');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function checkFacets(where: string, field: string, value: unknown): void {
+  if (!Array.isArray(value)) throw new Error(`${where}: ${field} must be an array`);
+  const ids = new Set<string>();
+  for (const facet of value as Facet[]) {
+    if (!facet || typeof facet !== 'object') throw new Error(`${where}: ${field} entries must be objects`);
+    if (typeof facet.id !== 'string' || !facet.id) throw new Error(`${where}: ${field} entry without id`);
+    if (ids.has(facet.id)) throw new Error(`${where}: duplicate ${field} id ${facet.id}`);
+    ids.add(facet.id);
+    if (typeof facet.description !== 'string' || !facet.description.trim()) throw new Error(`${where}: ${field} ${facet.id} needs a description`);
+    if (!Array.isArray(facet.patterns) || facet.patterns.length === 0) throw new Error(`${where}: ${field} ${facet.id} needs at least one pattern`);
+    for (const pattern of facet.patterns) {
+      if (!compiles(pattern)) throw new Error(`${where}: invalid pattern ${JSON.stringify(pattern)}`);
+    }
+  }
+}
+
+export interface ParseOptions {
+  /** Every task must belong to this set (tasks without `set` are 'core'). */
+  readonly set?: TaskSet;
+  /** File name used in error messages. */
+  readonly source?: string;
+}
+
+export function parseTasks(text: string, options: ParseOptions = {}): EvalTask[] {
+  const source = options.source ?? 'tasks.jsonl';
   const tasks: EvalTask[] = [];
   const ids = new Set<string>();
   text.split('\n').forEach((line, index) => {
@@ -63,10 +139,10 @@ export function parseTasks(text: string): EvalTask[] {
     try {
       task = JSON.parse(line) as EvalTask;
     } catch {
-      throw new Error(`tasks.jsonl line ${index + 1}: not valid JSON`);
+      throw new Error(`${source} line ${index + 1}: not valid JSON`);
     }
 
-    const where = `tasks.jsonl line ${index + 1} (${String(task.id)})`;
+    const where = `${source} line ${index + 1} (${String(task.id)})`;
     if (typeof task.id !== 'string' || !task.id) throw new Error(`${where}: missing id`);
     if (ids.has(task.id)) throw new Error(`${where}: duplicate id`);
     ids.add(task.id);
@@ -77,6 +153,7 @@ export function parseTasks(text: string): EvalTask[] {
     if (!Array.isArray(task.expectSources)) throw new Error(`${where}: expectSources must be an array`);
     if (!Array.isArray(task.answerPatterns)) throw new Error(`${where}: answerPatterns must be an array`);
     if (task.split !== 'dev' && task.split !== 'heldout') throw new Error(`${where}: split must be dev or heldout`);
+    if (!LABEL_STATUSES.has(task.labelStatus)) throw new Error(`${where}: labelStatus must be draft, reviewed or frozen`);
     for (const pattern of [...task.answerPatterns, ...Object.values(task.senses ?? {})]) {
       try {
         new RegExp(pattern, 'i');
@@ -85,13 +162,65 @@ export function parseTasks(text: string): EvalTask[] {
       }
     }
 
-    tasks.push(task);
+    const set = task.set ?? 'core';
+    if (set !== 'core' && set !== 'supplementary') throw new Error(`${where}: set must be core or supplementary`);
+    if (options.set && set !== options.set) throw new Error(`${where}: belongs to set ${set}, expected ${options.set}`);
+    if (task.navigational !== undefined && typeof task.navigational !== 'boolean') throw new Error(`${where}: navigational must be a boolean`);
+    if (task.navigational && task.answerPatterns.length > 0) throw new Error(`${where}: a navigational task has no answer patterns`);
+    if (task.unsupportedOn !== undefined) {
+      if (!Array.isArray(task.unsupportedOn) || task.unsupportedOn.some((arm) => !ARMS.has(arm))) {
+        throw new Error(`${where}: unsupportedOn must list arms among ${EVAL_ARMS.join(', ')}`);
+      }
+    }
+    if (task.facets !== undefined) {
+      checkFacets(where, 'facets', task.facets);
+      if (task.facets.length < 1 || task.facets.length > 6) throw new Error(`${where}: facets must have 1-6 entries`);
+    }
+    if (task.sides !== undefined) {
+      checkFacets(where, 'sides', task.sides);
+      if (task.sides.length !== 2) throw new Error(`${where}: sides must have exactly 2 entries`);
+    }
+    if (task.sourceMix !== undefined) {
+      const mix = task.sourceMix;
+      if (!mix || typeof mix !== 'object' || !Array.isArray(mix.types) || !Array.isArray(mix.primaryDomains)) {
+        throw new Error(`${where}: sourceMix needs types and primaryDomains arrays`);
+      }
+      if (mix.types.length === 0 || mix.types.some((type) => !TYPES.has(type))) throw new Error(`${where}: sourceMix types must be among ${SOURCE_TYPES.join(', ')}`);
+      if (mix.primaryDomains.some((domain) => typeof domain !== 'string' || !domain)) throw new Error(`${where}: sourceMix primaryDomains must be strings`);
+    }
+    if (task.windowDays !== undefined && !(Number.isInteger(task.windowDays) && task.windowDays > 0)) throw new Error(`${where}: windowDays must be a positive integer`);
+    if (task.validOn !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(task.validOn)) throw new Error(`${where}: validOn must be YYYY-MM-DD`);
+    if (set === 'supplementary' && (!task.facets || !task.sourceMix)) throw new Error(`${where}: a supplementary task needs facets and sourceMix`);
+
+    tasks.push({ ...task, set });
   });
   return tasks;
 }
 
-export function loadTasks(file = TASKS_FILE): EvalTask[] {
-  return parseTasks(readFileSync(file, 'utf8'));
+/**
+ * Loads a task file (path), or a task set: 'core' (default), 'supplementary' or 'all' (both files; ids must be unique
+ * across them).
+ */
+export function loadTasks(from: string | { readonly set: TaskSetOption } = TASKS_FILE): EvalTask[] {
+  if (typeof from === 'string') return parseTasks(readFileSync(from, 'utf8'), { source: path.basename(from) });
+  const read = (set: TaskSet) => {
+    const file = set === 'core' ? TASKS_FILE : SUPPLEMENTARY_TASKS_FILE;
+    return parseTasks(readFileSync(file, 'utf8'), { set, source: path.basename(file) });
+  };
+  if (from.set !== 'all') return read(from.set);
+  return mergeTaskSets(read('core'), read('supplementary'));
+}
+
+/** Concatenates task lists; an id present in both is an error. */
+export function mergeTaskSets(...lists: readonly (readonly EvalTask[])[]): EvalTask[] {
+  const seen = new Set<string>();
+  const out: EvalTask[] = [];
+  for (const task of lists.flat()) {
+    if (seen.has(task.id)) throw new Error(`Task id ${task.id} appears in more than one task file`);
+    seen.add(task.id);
+    out.push(task);
+  }
+  return out;
 }
 
 /** `--split` and `--only` selection. Unknown ids are an error (a typo must not silently run nothing). */
