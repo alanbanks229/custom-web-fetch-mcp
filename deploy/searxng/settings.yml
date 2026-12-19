@@ -22,15 +22,16 @@ use_default_settings:
       - fynd
       # general — reserve, OFF: terms unclear (leaning no) and CAPTCHA on every request here
       - duckduckgo
-      # it / science — official APIs (unchanged)
+      # it / science — official or public APIs
+      # Not loaded (2026-12-19): `mdn` and `semantic scholar` call site-internal endpoints that the
+      # sites' robots.txt disallows (developer.mozilla.org Disallow: /api/; semanticscholar.org
+      # Disallow: /api, /search).
       - github
       - stackoverflow
-      - mdn
       - npm
       - docker hub
       - hackernews
       - arxiv
-      - semantic scholar
       - crossref
       - openalex
       - pubmed
