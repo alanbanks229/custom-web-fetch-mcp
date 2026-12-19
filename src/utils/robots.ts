@@ -11,6 +11,14 @@
 /** RFC 9309 §2.5: parse at least 500 KiB. Anything after this is ignored. */
 export const ROBOTS_MAX_BYTES = 500 * 1024;
 
+/**
+ * Evaluation limits for the rules that apply to this server. Each check costs about one scan of
+ * the path per wildcard rule, so a file over either limit is treated as disallowing everything
+ * rather than being evaluated (or partly evaluated) on every fetch.
+ */
+export const ROBOTS_MAX_RULES = 10_000;
+export const ROBOTS_MAX_WILDCARD_RULES = 1_000;
+
 export interface RobotsRule {
   readonly allow: boolean;
   /** Normalised pattern (see `normalisePath`). Never empty. */
@@ -73,7 +81,7 @@ export function parseRobotsTxt(text: string): RobotsTxt {
       inRules = true;
       // An empty value matches nothing (RFC 9309 §2.2.2).
       if (!value) continue;
-      current.rules.push({ allow: key === 'allow', pattern: normalisePath(value) });
+      current.rules.push({ allow: key === 'allow', pattern: detach(normalisePath(value)) });
     }
 
     // Anything else (sitemap, crawl-delay, content-signal, typos) is ignored and does not end a group.
@@ -91,6 +99,23 @@ export function rulesFor(robots: RobotsTxt, token: string | undefined): readonly
   const named = wanted ? robots.groups.filter((group) => group.agents.includes(wanted)) : [];
   const chosen = named.length > 0 ? named : robots.groups.filter((group) => group.agents.includes('*'));
   return chosen.flatMap((group) => group.rules);
+}
+
+/** True when matching `pattern` needs a substring search: a `*` followed by more pattern text. */
+export function isWildcardRule(pattern: string): boolean {
+  const body = pattern.endsWith('$') ? pattern.slice(0, -1) : pattern;
+  const star = body.indexOf('*');
+  return star >= 0 && body.slice(star).replace(/\*/g, '').length > 0;
+}
+
+/** Whether `rules` are within ROBOTS_MAX_RULES and ROBOTS_MAX_WILDCARD_RULES. */
+export function withinEvaluationLimits(rules: readonly RobotsRule[]): boolean {
+  if (rules.length > ROBOTS_MAX_RULES) return false;
+  let wildcards = 0;
+  for (const rule of rules) {
+    if (isWildcardRule(rule.pattern) && ++wildcards > ROBOTS_MAX_WILDCARD_RULES) return false;
+  }
+  return true;
 }
 
 /** Whether `rules` allow the URL path `pathAndQuery` (path plus `?query`, no fragment). */
@@ -113,6 +138,15 @@ export function isAllowedByRobots(robotsText: string, userAgentToken: string | u
   return isPathAllowed(rulesFor(parseRobotsTxt(robotsText), userAgentToken), pathAndQuery);
 }
 
+/**
+ * A copy of `value` that does not share memory with the robots.txt body. V8 may represent a
+ * substring as a view of its parent, so one cached short rule could otherwise keep the whole
+ * file alive. Normalised patterns are printable ASCII, so a latin1 round trip is exact.
+ */
+function detach(value: string): string {
+  return Buffer.from(value, 'latin1').toString('latin1');
+}
+
 const UNRESERVED = /^[A-Za-z0-9\-._~]$/;
 const UTF8 = new TextEncoder();
 
@@ -123,72 +157,62 @@ const UTF8 = new TextEncoder();
  * the pattern characters `*` and `$`) are left literal on both sides.
  */
 export function normalisePath(value: string): string {
-  let out = '';
+  // Built from parts and joined: repeated `+=` per character leaves a rope of tiny string nodes
+  // that costs tens of bytes per character for as long as the rules stay cached.
+  const parts: string[] = [];
+  let runStart = 0;
   for (let index = 0; index < value.length; index += 1) {
     const char = value[index] as string;
-    if (char === '%' && /^[0-9A-Fa-f]{2}$/.test(value.slice(index + 1, index + 3))) {
+    const code = value.codePointAt(index) as number;
+    const escape = char === '%' && /^[0-9A-Fa-f]{2}$/.test(value.slice(index + 1, index + 3));
+    if (!escape && code > 0x20 && code < 0x7f) continue;
+
+    parts.push(value.slice(runStart, index));
+    if (escape) {
       const hex = value.slice(index + 1, index + 3).toUpperCase();
       const decoded = String.fromCharCode(Number.parseInt(hex, 16));
-      out += UNRESERVED.test(decoded) ? decoded : `%${hex}`;
+      parts.push(UNRESERVED.test(decoded) ? decoded : `%${hex}`);
       index += 2;
-      continue;
+    } else {
+      const full = String.fromCodePoint(code);
+      if (full.length === 2) index += 1;
+      for (const byte of UTF8.encode(full)) {
+        parts.push(`%${byte.toString(16).toUpperCase().padStart(2, '0')}`);
+      }
     }
 
-    const code = char.codePointAt(0) as number;
-    if (code > 0x20 && code < 0x7f) {
-      out += char;
-      continue;
-    }
-
-    const full = String.fromCodePoint(code);
-    if (full.length === 2) index += 1;
-    for (const byte of UTF8.encode(full)) {
-      out += `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
-    }
+    runStart = index + 1;
   }
 
-  return out;
+  if (runStart === 0) return value;
+  parts.push(value.slice(runStart));
+  return parts.join('');
 }
 
 /**
  * True when `pattern` matches the start of `path` (or all of it, when the pattern ends in `$`).
- * `*` matches any sequence. Iterative, with single-star backtracking: no regular expressions.
+ * `*` matches any sequence. The pattern is split on `*` and each literal segment is matched at
+ * its leftmost position after the previous one; with `*` as the only wildcard this greedy match
+ * is exact, and it does a bounded number of substring searches per rule instead of backtracking.
  */
 export function matchesPattern(pattern: string, path: string): boolean {
   const anchored = pattern.endsWith('$');
-  const body = anchored ? pattern.slice(0, -1) : pattern;
+  const segments = (anchored ? pattern.slice(0, -1) : pattern).split('*');
+  const first = segments[0] as string;
+  if (segments.length === 1) return anchored ? path === first : path.startsWith(first);
+  if (!path.startsWith(first)) return false;
 
-  let p = 0;
-  let s = 0;
-  let starP = -1;
-  let starS = 0;
-  while (s < path.length) {
-    if (p < body.length && body[p] === '*') {
-      starP = p;
-      starS = s;
-      p += 1;
-      continue;
-    }
-
-    if (p < body.length && body[p] === path[s]) {
-      p += 1;
-      s += 1;
-      continue;
-    }
-
-    // The pattern is used up: an unanchored pattern has matched a prefix.
-    if (p === body.length && !anchored) return true;
-
-    if (starP >= 0) {
-      p = starP + 1;
-      starS += 1;
-      s = starS;
-      continue;
-    }
-
-    return false;
+  let pos = first.length;
+  const lastIndex = segments.length - 1;
+  for (let index = 1; index < lastIndex; index += 1) {
+    const segment = segments[index] as string;
+    if (!segment) continue;
+    const found = path.indexOf(segment, pos);
+    if (found < 0) return false;
+    pos = found + segment.length;
   }
 
-  while (p < body.length && body[p] === '*') p += 1;
-  return p === body.length;
+  const last = segments[lastIndex] as string;
+  if (anchored) return path.length - last.length >= pos && path.endsWith(last);
+  return path.indexOf(last, pos) >= 0;
 }

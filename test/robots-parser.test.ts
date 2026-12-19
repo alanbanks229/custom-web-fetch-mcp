@@ -2,13 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  ROBOTS_MAX_BYTES,
+  ROBOTS_MAX_RULES,
+  ROBOTS_MAX_WILDCARD_RULES,
   isAllowedByRobots,
   isPathAllowed,
+  isWildcardRule,
   matchesPattern,
   normalisePath,
   parseRobotsTxt,
   productToken,
-  rulesFor
+  rulesFor,
+  withinEvaluationLimits
 } from '../src/utils/robots.js';
 
 const allowed = (robots: string, agent: string | undefined, path: string) => isAllowedByRobots(robots, agent, path);
@@ -179,4 +184,75 @@ test('robots: product token from the configured User-Agent', () => {
   assert.equal(productToken('test-agent'), 'test-agent');
   assert.equal(productToken(''), undefined);
   assert.equal(productToken('1.0/2'), undefined);
+});
+
+/** Reference matcher: the pattern as an anchored regular expression. Slow, but obviously right. */
+function referenceMatch(pattern: string, path: string): boolean {
+  const anchored = pattern.endsWith('$');
+  const body = anchored ? pattern.slice(0, -1) : pattern;
+  const source = body.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
+  return new RegExp(`^${source}${anchored ? '$' : ''}`, 's').test(path);
+}
+
+test('robots: the wildcard matcher agrees with a regular-expression reference', () => {
+  let seed = 7;
+  const random = (n: number) => {
+    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+    return seed % n;
+  };
+  const pick = (alphabet: string, max: number) =>
+    Array.from({ length: random(max + 1) }, () => alphabet[random(alphabet.length)]).join('');
+
+  for (let run = 0; run < 20_000; run += 1) {
+    const pattern = `/${pick('ab*$', 7)}${random(3) === 0 ? '$' : ''}`;
+    const path = `/${pick('ab$', 9)}`;
+    assert.equal(matchesPattern(pattern, path), referenceMatch(pattern, path), `${pattern} vs ${path}`);
+  }
+});
+
+test('robots: matching a hostile robots.txt stays fast (no backtracking blow-up)', () => {
+  // Review finding: ~504 rules of "/*" + 1000 x "a" + "b" against a 4000-char path took ~7 s.
+  const line = `Disallow: /*${'a'.repeat(1_000)}b`;
+  const body = `User-agent: *\n${`${line}\n`.repeat(Math.floor((ROBOTS_MAX_BYTES - 20) / (line.length + 1)))}`;
+  assert.ok(body.length <= ROBOTS_MAX_BYTES);
+  const rules = rulesFor(parseRobotsTxt(body), 'web-fetch-mcp');
+  assert.ok(rules.length > 500);
+  assert.equal(withinEvaluationLimits(rules), true);
+
+  const started = performance.now();
+  assert.equal(isPathAllowed(rules, `/${'a'.repeat(4_000)}`), true);
+  assert.equal(isPathAllowed(rules, `/${'a'.repeat(4_000)}b`), false);
+  assert.ok(performance.now() - started < 500, `took ${performance.now() - started} ms`);
+
+  // Many short wildcard segments, up to the evaluation limit.
+  const many = Array.from({ length: ROBOTS_MAX_WILDCARD_RULES }, (_, index) => `Disallow: /*aa-${index}`);
+  const manyRules = rulesFor(parseRobotsTxt(`User-agent: *\n${many.join('\n')}\n`), 'x');
+  assert.equal(withinEvaluationLimits(manyRules), true);
+  const start2 = performance.now();
+  assert.equal(isPathAllowed(manyRules, `/${'a'.repeat(4_095)}`), true);
+  assert.ok(performance.now() - start2 < 500, `took ${performance.now() - start2} ms`);
+});
+
+test('robots: evaluation limits count all rules and wildcard rules separately', () => {
+  assert.equal(isWildcardRule('/fish'), false);
+  assert.equal(isWildcardRule('/fish*'), false, 'a trailing * needs no search');
+  assert.equal(isWildcardRule('/fish**$'), false);
+  assert.equal(isWildcardRule('/*.php'), true);
+  assert.equal(isWildcardRule('/*$x'), true, 'a $ that is not last is literal');
+  assert.equal(isWildcardRule('*.gif$'), true);
+
+  const rules = (count: number, pattern: (index: number) => string) =>
+    Array.from({ length: count }, (_, index) => ({ allow: false, pattern: pattern(index) }));
+  assert.equal(withinEvaluationLimits(rules(ROBOTS_MAX_RULES, (i) => `/p${i}`)), true);
+  assert.equal(withinEvaluationLimits(rules(ROBOTS_MAX_RULES + 1, (i) => `/p${i}`)), false);
+  assert.equal(withinEvaluationLimits(rules(ROBOTS_MAX_WILDCARD_RULES, (i) => `/*p${i}`)), true);
+  assert.equal(withinEvaluationLimits(rules(ROBOTS_MAX_WILDCARD_RULES + 1, (i) => `/*p${i}`)), false);
+  assert.equal(withinEvaluationLimits(rules(ROBOTS_MAX_WILDCARD_RULES + 1, (i) => `/p${i}*`)), true);
+});
+
+test('robots: normalisation keeps non-ASCII and escapes exact when built from parts', () => {
+  assert.equal(normalisePath('/a b%7e%2f/é?q=ツ'), '/a%20b~%2F/%C3%A9?q=%E3%83%84');
+  assert.equal(normalisePath('😀/x'), '%F0%9F%98%80/x');
+  assert.equal(normalisePath('/plain/path'), '/plain/path');
+  assert.equal(normalisePath(''), '');
 });

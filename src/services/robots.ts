@@ -1,5 +1,15 @@
 import { createGuardedFetch } from '../utils/guarded-fetch.js';
-import { ROBOTS_MAX_BYTES, isPathAllowed, parseRobotsTxt, productToken, rulesFor, type RobotsRule } from '../utils/robots.js';
+import {
+  ROBOTS_MAX_BYTES,
+  ROBOTS_MAX_RULES,
+  ROBOTS_MAX_WILDCARD_RULES,
+  isPathAllowed,
+  parseRobotsTxt,
+  productToken,
+  rulesFor,
+  withinEvaluationLimits,
+  type RobotsRule
+} from '../utils/robots.js';
 import type { LookupFunction } from '../utils/validators.js';
 import { WebFetchError, isWebFetchError } from './errors.js';
 import { assertSafeUrl, discardBody, isRedirect, toRedirectUrl, withinBound, type SafetyCheckBound } from './fetcher.js';
@@ -15,6 +25,8 @@ import { assertSafeUrl, discardBody, isRedirect, toRedirectUrl, withinBound, typ
  * - 4xx other than 429, or too many redirects ("unavailable"): everything allowed. Cached 24 h.
  * - 429, 5xx, network error, refused address or timeout ("unreachable"): everything disallowed.
  *   Cached for 5 minutes only.
+ * - 2xx with more rules for this server than ROBOTS_MAX_RULES / ROBOTS_MAX_WILDCARD_RULES:
+ *   everything disallowed (fails closed instead of evaluating it). Cached 24 h.
  *
  * Concurrent checks of one origin share a single fetch. Each caller waits no longer than its own
  * deadline and signal; when every caller has gone the shared fetch is aborted, so it never opens a
@@ -24,7 +36,7 @@ import { assertSafeUrl, discardBody, isRedirect, toRedirectUrl, withinBound, typ
 export const ROBOTS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 export const ROBOTS_UNREACHABLE_TTL_MS = 5 * 60 * 1000;
 export const ROBOTS_CACHE_MAX_ORIGINS = 512;
-/** Total stored pattern characters across the cache; bounds memory when robots files are huge. */
+/** Estimated heap bytes across the cache (see `verdictWeight`). */
 export const ROBOTS_CACHE_MAX_WEIGHT = 16 * 1024 * 1024;
 /** The robots.txt fetch's own limit. Callers' shorter deadlines still apply to their wait. */
 export const ROBOTS_FETCH_TIMEOUT_MS = 10_000;
@@ -47,12 +59,14 @@ export interface RobotsPolicyOptions {
   readonly now?: () => number;
   readonly fetchTimeoutMs?: number;
   readonly maxOrigins?: number;
+  readonly maxCacheWeight?: number;
 }
 
 type Verdict =
   | { readonly kind: 'rules'; readonly rules: readonly RobotsRule[] }
   | { readonly kind: 'allow_all' }
-  | { readonly kind: 'disallow_all'; readonly reason: string };
+  | { readonly kind: 'disallow_all'; readonly reason: string }
+  | { readonly kind: 'too_many_rules'; readonly ruleCount: number };
 
 interface CacheEntry {
   readonly verdict: Verdict;
@@ -77,6 +91,7 @@ export function createRobotsPolicy(options: RobotsPolicyOptions): RobotsGate {
   const now = options.now ?? Date.now;
   const fetchTimeoutMs = options.fetchTimeoutMs ?? ROBOTS_FETCH_TIMEOUT_MS;
   const maxOrigins = options.maxOrigins ?? ROBOTS_CACHE_MAX_ORIGINS;
+  const maxWeight = options.maxCacheWeight ?? ROBOTS_CACHE_MAX_WEIGHT;
   const fetchFn =
     options.fetchFn ?? createGuardedFetch({ allowPrivateHosts: options.allowPrivateHosts, lookup: options.lookup });
   const cache = new Map<string, CacheEntry>();
@@ -93,14 +108,14 @@ export function createRobotsPolicy(options: RobotsPolicyOptions): RobotsGate {
 
   const remember = (origin: string, verdict: Verdict) => {
     forget(origin);
-    const weight = 64 + (verdict.kind === 'rules' ? verdict.rules.reduce((sum, rule) => sum + rule.pattern.length, 0) : 0);
-    if (weight > ROBOTS_CACHE_MAX_WEIGHT) return;
+    const weight = verdictWeight(verdict);
+    if (weight > maxWeight) return;
     const ttl = verdict.kind === 'disallow_all' ? ROBOTS_UNREACHABLE_TTL_MS : ROBOTS_CACHE_TTL_MS;
     cache.set(origin, { verdict, expiresAt: now() + ttl, weight });
     cacheWeight += weight;
     // Least recently used first: Map keeps insertion order and hits are re-inserted.
     for (const oldest of cache.keys()) {
-      if (cache.size <= maxOrigins && cacheWeight <= ROBOTS_CACHE_MAX_WEIGHT) break;
+      if (cache.size <= maxOrigins && cacheWeight <= maxWeight) break;
       forget(oldest);
     }
   };
@@ -200,7 +215,9 @@ export function createRobotsPolicy(options: RobotsPolicyOptions): RobotsGate {
 
       if (response.status >= 200 && response.status < 300) {
         const text = await readCapped(response, ROBOTS_MAX_BYTES);
-        return { kind: 'rules', rules: rulesFor(parseRobotsTxt(text), token) };
+        const rules = rulesFor(parseRobotsTxt(text), token);
+        if (!withinEvaluationLimits(rules)) return { kind: 'too_many_rules', ruleCount: rules.length };
+        return { kind: 'rules', rules };
       }
 
       await discardBody(response);
@@ -227,6 +244,14 @@ export function createRobotsPolicy(options: RobotsPolicyOptions): RobotsGate {
         );
       }
 
+      if (verdict.kind === 'too_many_rules') {
+        throw new WebFetchError(
+          'ACCESS_DENIED',
+          `robots.txt at ${url.origin} has more rules for user-agent ${token ?? '*'} than this server evaluates (${verdict.ruleCount} rules; limits ${ROBOTS_MAX_RULES} rules, ${ROBOTS_MAX_WILDCARD_RULES} with wildcards), so it is treated as disallowing all automated fetching; this server does not bypass it.`,
+          { details: 'robots_txt' }
+        );
+      }
+
       throw new WebFetchError(
         'ACCESS_DENIED',
         `robots.txt at ${url.origin} could not be retrieved (${verdict.reason}), which RFC 9309 treats as disallowing all automated fetching for now; this server does not bypass it. Try again later.`,
@@ -247,6 +272,15 @@ export function sharedRobotsPolicy(userAgent: string): RobotsGate {
   }
 
   return policy;
+}
+
+/**
+ * Estimated heap bytes for a cached verdict: per-origin overhead, about 96 bytes per rule object
+ * and array slot, and 2 bytes per pattern character (measured at about 74 bytes per rule).
+ */
+function verdictWeight(verdict: Verdict): number {
+  if (verdict.kind !== 'rules') return 256;
+  return verdict.rules.reduce((sum, rule) => sum + 96 + 2 * rule.pattern.length, 256);
 }
 
 function unreachable(reason: string): Verdict {

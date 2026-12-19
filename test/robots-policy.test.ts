@@ -20,7 +20,7 @@ import {
   type RobotsPolicyOptions
 } from '../src/services/robots.js';
 import { createWebFetchService } from '../src/services/web-fetch.js';
-import { ROBOTS_MAX_BYTES } from '../src/utils/robots.js';
+import { ROBOTS_MAX_BYTES, ROBOTS_MAX_WILDCARD_RULES } from '../src/utils/robots.js';
 import { createLogger } from '../src/utils/logger.js';
 import type { LookupFunction } from '../src/utils/validators.js';
 import { activeTimers, controlledLookup, redirectApprovedConnects, waitFor } from './deadline-helpers.js';
@@ -181,6 +181,39 @@ test('robots policy: the cache is per origin (scheme, host and port) and least r
   assert.equal(site.robotsCalls(), 3, 'the two most recent origins are cached');
   await gate.assertAllowed(new URL('https://a.test/y'), bound());
   assert.equal(site.robotsCalls(), 4, 'the oldest origin was evicted');
+});
+
+test('robots policy: the cache weight counts each rule, not only pattern characters', TEST_LIMIT, async () => {
+  // 1,000 two-character rules: about 100 KB of heap each, though only 2,000 pattern characters.
+  const manyRules = `User-agent: *\n${'Disallow: /a\n'.repeat(1_000)}`;
+  const site = routedFetch(() => text(manyRules));
+  const gate = policy(site.fetchFn, { maxCacheWeight: 250_000 });
+  for (const origin of ['https://a.test', 'https://b.test', 'https://c.test']) {
+    await gate.assertAllowed(new URL(`${origin}/x`), bound());
+  }
+  assert.equal(site.robotsCalls(), 3);
+
+  await gate.assertAllowed(new URL('https://c.test/y'), bound());
+  await gate.assertAllowed(new URL('https://b.test/y'), bound());
+  assert.equal(site.robotsCalls(), 3, 'two origins fit the weight budget');
+  await gate.assertAllowed(new URL('https://a.test/y'), bound());
+  assert.equal(site.robotsCalls(), 4, 'the third pushed the oldest out');
+});
+
+test('robots policy: a robots.txt over the evaluation limits disallows everything, cached for 24 hours', TEST_LIMIT, async () => {
+  let clock = 1_000_000;
+  const rules = Array.from({ length: ROBOTS_MAX_WILDCARD_RULES + 1 }, (_, index) => `Disallow: /*.x${index}`).join('\n');
+  const site = routedFetch(() => text(`User-agent: *\nAllow: /\n${rules}\n`));
+  const gate = policy(site.fetchFn, { now: () => clock });
+
+  await assert.rejects(
+    gate.assertAllowed(new URL('https://example.com/page'), bound()),
+    isAccessDenied(/more rules for user-agent web-fetch-mcp than this server evaluates/)
+  );
+  clock += ROBOTS_UNREACHABLE_TTL_MS + 1;
+  await assert.rejects(gate.assertAllowed(new URL('https://example.com/other'), bound()), isAccessDenied());
+  assert.equal(site.robotsCalls(), 1, 'not refetched after 5 minutes');
+  await gate.assertAllowed(new URL('https://example.com/robots.txt'), bound());
 });
 
 test('robots policy: concurrent checks of one origin share a single fetch', TEST_LIMIT, async () => {
