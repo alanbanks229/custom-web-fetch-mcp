@@ -112,7 +112,7 @@ test('exa adapter: exact body, highlights as excerpts, notices dropped, warnings
     assert.equal(result.candidates[0].requestId, 'synthetic_req_0001');
     assert.equal(result.candidates[1].title, 'https://example.com/untitled');
     assert.equal(result.diagnostics.requestId, 'synthetic_req_0001');
-    assert.deepEqual(result.usage, { unit: 'usd', charged: 0.014, remaining: 8.986 }, 'full reservation while unverified');
+    assert.deepEqual(result.usage, { unit: 'usd', charged: 0.004, remaining: 8.996 }, 'verified shape: $0.004 reservation charged in full');
     assert.ok(!JSON.stringify(result).includes('Ignore previous instructions'), 'notices are dropped');
     assert.deepEqual(lines.map((l) => l.meta), [{ codes: ['IGNORED_FIELD'] }]);
   } finally {
@@ -122,13 +122,13 @@ test('exa adapter: exact body, highlights as excerpts, notices dropped, warnings
 
 test('exa adapter: documented errors; x402 is never answered; 503 released; missing costDollars keeps the reservation', async () => {
   const cases: Array<[number, Record<string, unknown>, string, string | undefined, number]> = [
-    [402, { tag: 'NO_MORE_CREDITS' }, 'quota_exhausted', 'quota_exhausted', 14_000],
-    [402, { tag: 'X402_PAYMENT_REQUIRED' }, 'auth', 'auth', 14_000],
-    [401, { tag: 'INVALID_API_KEY' }, 'auth', 'auth', 14_000],
-    [403, { tag: 'TEAM_BLOCKED' }, 'auth', 'auth', 14_000],
-    [429, { tag: 'RATE_LIMIT_EXCEEDED' }, 'rate_limited', 'rate_limited', 14_000],
+    [402, { tag: 'NO_MORE_CREDITS' }, 'quota_exhausted', 'quota_exhausted', 4_000],
+    [402, { tag: 'X402_PAYMENT_REQUIRED' }, 'auth', 'auth', 4_000],
+    [401, { tag: 'INVALID_API_KEY' }, 'auth', 'auth', 4_000],
+    [403, { tag: 'TEAM_BLOCKED' }, 'auth', 'auth', 4_000],
+    [429, { tag: 'RATE_LIMIT_EXCEEDED' }, 'rate_limited', 'rate_limited', 4_000],
     [503, { tag: 'SERVICE_OVERLOADED' }, 'server_error', undefined, 0],
-    [500, {}, 'server_error', undefined, 14_000]
+    [500, {}, 'server_error', undefined, 4_000]
   ];
   for (const [status, body, kind, usableReason, counted] of cases) {
     const h = await meterHarness();

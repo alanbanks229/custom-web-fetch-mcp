@@ -31,6 +31,8 @@ const PAYGO_CONFIRMATION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const TAVILY_FREE_PLAN_LIMIT = 1_000;
 const DEFAULT_COOLDOWN_MS: Readonly<Record<MeteredProviderName, number>> = { brave: 2_000, exa: 2_000, tavily: 10_000 };
 const MAX_COOLDOWN_MS = 5 * 60 * 1000;
+/** Highlight length the Exa adapter requests (10 — Exa request contract); used for the network-free usability estimate. */
+export const EXA_HIGHLIGHT_CHARACTERS = 2_000;
 
 export interface BraveSpec {
   readonly provider: 'brave';
@@ -173,7 +175,7 @@ export function validateSpec(spec: MeteredSpec): CostParameters {
       if (!domainsOk(spec.includeDomains) || !domainsOk(spec.excludeDomains)) invalid('domains');
       if (spec.startPublishedDate !== undefined && Number.isNaN(Date.parse(spec.startPublishedDate))) invalid('startPublishedDate');
       if (spec.category !== undefined && spec.category !== 'news') invalid('category');
-      return { provider: 'exa', numResults: spec.numResults, highlights: true };
+      return { provider: 'exa', numResults: spec.numResults, highlights: true, highlightsMaxCharacters: spec.highlightsMaxCharacters };
     }
     case 'tavily': {
       if (spec.searchDepth !== 'basic') invalid('search_depth must be basic');
@@ -266,7 +268,7 @@ export function createMeter(options: MeterOptions): Meter {
       provider === 'brave'
         ? { provider, count: 20 }
         : provider === 'exa'
-          ? { provider, numResults: 10, highlights: true }
+          ? { provider, numResults: 10, highlights: true, highlightsMaxCharacters: EXA_HIGHLIGHT_CHARACTERS }
           : { provider, maxResults: 10 };
     return maxCost(pricing, params);
   };
@@ -407,7 +409,7 @@ export function createMeter(options: MeterOptions): Meter {
       throw new MeteredProviderError(provider, 'invalid_response', 'malformed', true);
     }
 
-    const settlement = settleSuccess(provider, json as Record<string, unknown>, reservation, pricingNow.providers.exa.highlightsBilling === 'verified');
+    const settlement = settleSuccess(provider, json as Record<string, unknown>, reservation);
     const requestId = requestIdOf(provider, json as Record<string, unknown>);
     finish(provider, id, settlement, reservation, requestId);
 
@@ -521,7 +523,7 @@ function requestIdOf(provider: MeteredProviderName, json: Record<string, unknown
 }
 
 /** Settlement of a 2xx response (10 — settlement table). */
-function settleSuccess(provider: MeteredProviderName, json: Record<string, unknown>, reservation: number, exaVerified: boolean): Settlement {
+function settleSuccess(provider: MeteredProviderName, json: Record<string, unknown>, reservation: number): Settlement {
   switch (provider) {
     case 'brave':
       return { action: 'settle', amount: reservation };
@@ -532,10 +534,9 @@ function settleSuccess(provider: MeteredProviderName, json: Record<string, unkno
         return { action: 'settle', amount: reported, providerReportedCost: reported, block: 'unexpected_cost' };
       }
 
-      // While highlight billing is unverified the full conservative reservation is charged, whatever
-      // costDollars says; the reported estimate is kept separately for comparison.
-      const amount = exaVerified && reported !== undefined ? reported : reservation;
-      return { action: 'settle', amount, ...(reported !== undefined ? { providerReportedCost: reported } : {}) };
+      // The full reservation is always charged, verified or not: costDollars is the provider's estimate and
+      // never lowers the local charge. It is kept separately for comparison, and a higher figure blocks Exa.
+      return { action: 'settle', amount: reservation, ...(reported !== undefined ? { providerReportedCost: reported } : {}) };
     }
     case 'tavily': {
       const credits = (json.usage as { credits?: unknown } | undefined)?.credits;

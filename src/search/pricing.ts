@@ -19,6 +19,22 @@ const providerSchema = z.object({
   freeAllowance: z.number().int().positive(),
   highlightsBilling: z.enum(['unverified', 'verified']).optional(),
   worstCaseHighlightPagePrice: z.number().int().min(0).optional(),
+  /** The exact request shape the owner verified highlight billing for; anything outside it is charged the worst case. */
+  highlightsVerifiedFor: z
+    .object({
+      type: z.literal('lite'),
+      maxNumResults: z.number().int().min(1).max(10),
+      maxHighlightCharacters: z.number().int().min(1)
+    })
+    .strict()
+    .optional(),
+  highlightsVerification: z
+    .object({
+      verifiedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      basis: z.string().min(1).max(500)
+    })
+    .strict()
+    .optional(),
   sources: z.array(z.url()).min(1)
 });
 
@@ -67,8 +83,13 @@ export function validatePricing(raw: unknown): PricingLoad {
   }
 
   const exa = pricing.providers.exa;
-  if (exa.highlightsBilling === undefined || (exa.highlightsBilling === 'unverified' && exa.worstCaseHighlightPagePrice === undefined)) {
+  // The worst-case highlight price is always required: requests outside the verified shape are charged it.
+  if (exa.highlightsBilling === undefined || exa.worstCaseHighlightPagePrice === undefined) {
     return { ok: false, reason: 'pricing_invalid', detail: 'exa: highlights billing must be stated' };
+  }
+
+  if (exa.highlightsBilling === 'verified' && (exa.highlightsVerifiedFor === undefined || exa.highlightsVerification === undefined)) {
+    return { ok: false, reason: 'pricing_invalid', detail: 'exa: verified highlights need the verified request shape and its basis' };
   }
 
   return { ok: true, pricing };
@@ -77,7 +98,7 @@ export function validatePricing(raw: unknown): PricingLoad {
 /** Parameters that affect cost, already validated by the meter. */
 export type CostParameters =
   | { readonly provider: 'brave'; readonly count: number }
-  | { readonly provider: 'exa'; readonly numResults: number; readonly highlights: boolean }
+  | { readonly provider: 'exa'; readonly numResults: number; readonly highlights: boolean; readonly highlightsMaxCharacters: number }
   | { readonly provider: 'tavily'; readonly maxResults: number };
 
 /** Conservative maximum cost of one request, in the provider's unit. */
@@ -92,10 +113,28 @@ export function maxCost(pricing: Pricing, params: CostParameters): number {
     case 'exa': {
       const extra = Math.max(0, params.numResults - entry.includedResults) * entry.extraResultPrice;
       const highlights =
-        params.highlights && entry.highlightsBilling !== 'verified' ? params.numResults * (entry.worstCaseHighlightPagePrice ?? 0) : 0;
+        params.highlights && !exaHighlightsVerifiedFor(entry, params) ? params.numResults * (entry.worstCaseHighlightPagePrice ?? 0) : 0;
       return entry.requestPrice + extra + highlights;
     }
   }
+}
+
+/**
+ * True only when the owner marked Exa highlight billing verified AND this request stays inside the verified
+ * shape (`lite` is enforced by the meter; result count and highlight length are checked here).
+ */
+export function exaHighlightsVerifiedFor(
+  entry: ProviderPricing,
+  params: { readonly numResults: number; readonly highlightsMaxCharacters: number }
+): boolean {
+  const scope = entry.highlightsVerifiedFor;
+  return (
+    entry.highlightsBilling === 'verified' &&
+    scope !== undefined &&
+    entry.highlightsVerification !== undefined &&
+    params.numResults <= scope.maxNumResults &&
+    params.highlightsMaxCharacters <= scope.maxHighlightCharacters
+  );
 }
 
 /** Highest usage the account may reach in a provider period: safetyFraction × free allowance. */

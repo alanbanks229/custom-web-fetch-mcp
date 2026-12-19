@@ -1,6 +1,6 @@
 {
-  "verifiedOn": "2026-12-16",
-  "note": "Trusted pricing for credit-metered search providers. Amounts are integers: usd_micros (1/1,000,000 USD) or credits. Only the owner changes this file, and only after re-checking the official pages listed in sources. Changing verifiedOn is part of clearing an unexpected_cost or pricing block (see docs/web-search/10-metered-providers.md).",
+  "verifiedOn": "2026-12-19",
+  "note": "Trusted pricing for credit-metered search providers. Amounts are integers: usd_micros (1/1,000,000 USD) or credits. Only the owner changes this file, and only after re-checking the official pages listed in sources. Changing verifiedOn is part of clearing an unexpected_cost or pricing block (see docs/web-search/10-metered-providers.md). 2026-12-19: the owner re-confirmed per-request prices on all three dashboards after M2b-T7 (Brave 12 requests = $0.06; Exa 12 lite requests = $0.048; Tavily 12 searches = 12 credits).",
   "safetyFraction": 0.9,
   "providers": {
     "brave": {
@@ -21,8 +21,13 @@
       "includedResults": 10,
       "extraResultPrice": 1000,
       "freeAllowance": 10000000,
-      "highlightsBilling": "unverified",
+      "highlightsBilling": "verified",
       "worstCaseHighlightPagePrice": 1000,
+      "highlightsVerifiedFor": { "type": "lite", "maxNumResults": 10, "maxHighlightCharacters": 2000 },
+      "highlightsVerification": {
+        "verifiedOn": "2026-12-19",
+        "basis": "Owner-checked account consumption (M2b-T7, 2026-12-19): the Exa dashboard showed 12 successful lite requests (numResults 10, contents.highlights.maxCharacters 2000) at $0.004 each, $0.048 in total, matching costDollars.total. Requests outside this shape are still charged the worst case. freeAllowance stays the recurring $10; the one-time bonus is excluded."
+      },
       "sources": [
         "https://exa.ai/pricing/",
         "https://exa.ai/docs/reference/search",

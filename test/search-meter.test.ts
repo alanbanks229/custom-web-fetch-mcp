@@ -26,23 +26,41 @@ test('pricing: the tracked file is valid; costs are derived from validated param
   const loaded = loadPricing();
   assert.ok(loaded.ok);
   const pricing = loaded.pricing;
-  assert.equal(pricing.verifiedOn, '2026-12-16');
+  assert.equal(pricing.verifiedOn, '2026-12-19');
   assert.equal(maxCost(pricing, { provider: 'brave', count: 20 }), 5_000);
-  assert.equal(maxCost(pricing, { provider: 'exa', numResults: 10, highlights: true }), 14_000, 'unverified highlights: worst case');
+  // Exa highlight billing is verified (owner dashboard, 2026-12-19) only for lite, ≤ 10 results, highlights ≤ 2,000 characters.
+  assert.equal(pricing.providers.exa.highlightsBilling, 'verified');
+  assert.deepEqual(pricing.providers.exa.highlightsVerifiedFor, { type: 'lite', maxNumResults: 10, maxHighlightCharacters: 2000 });
+  assert.equal(maxCost(pricing, { provider: 'exa', numResults: 10, highlights: true, highlightsMaxCharacters: 2000 }), 4_000, 'verified shape');
+  assert.equal(maxCost(pricing, { provider: 'exa', numResults: 3, highlights: true, highlightsMaxCharacters: 500 }), 4_000, 'inside the verified shape');
+  assert.equal(
+    maxCost(pricing, { provider: 'exa', numResults: 10, highlights: true, highlightsMaxCharacters: 2001 }),
+    14_000,
+    'longer highlights than verified: worst case'
+  );
+  const narrower = pricingWith((raw) => (raw.providers.exa.highlightsVerifiedFor.maxNumResults = 5));
+  assert.ok(narrower.ok);
+  assert.equal(maxCost(narrower.pricing, { provider: 'exa', numResults: 10, highlights: true, highlightsMaxCharacters: 2000 }), 14_000, 'more results than verified: worst case');
+  assert.equal(maxCost(narrower.pricing, { provider: 'exa', numResults: 5, highlights: true, highlightsMaxCharacters: 2000 }), 4_000);
   assert.equal(maxCost(pricing, { provider: 'tavily', maxResults: 10 }), 1);
   assert.equal(accountLimit(pricing, 'brave'), 4_500_000);
   assert.equal(accountLimit(pricing, 'exa'), 9_000_000);
   assert.equal(accountLimit(pricing, 'tavily'), 900);
 
-  const verified = pricingWith((raw) => {
-    raw.providers.exa.highlightsBilling = 'verified';
+  const unverified = pricingWith((raw) => {
+    raw.providers.exa.highlightsBilling = 'unverified';
   });
-  assert.ok(verified.ok);
-  assert.equal(maxCost(verified.pricing, { provider: 'exa', numResults: 10, highlights: true }), 4_000);
+  assert.ok(unverified.ok);
+  assert.equal(maxCost(unverified.pricing, { provider: 'exa', numResults: 10, highlights: true, highlightsMaxCharacters: 2000 }), 14_000, 'unverified: worst case');
 
   assert.equal(pricingWith((raw) => (raw.providers.brave.freeAllowance = 6_000_000)).ok, false, 'ceiling drift is invalid');
   assert.equal(pricingWith((raw) => (raw.providers.tavily.unit = 'usd_micros')).ok, false);
   assert.equal(pricingWith((raw) => delete raw.providers.exa.highlightsBilling).ok, false);
+  assert.equal(pricingWith((raw) => delete raw.providers.exa.worstCaseHighlightPagePrice).ok, false, 'the worst case is always needed');
+  assert.equal(pricingWith((raw) => delete raw.providers.exa.highlightsVerifiedFor).ok, false, 'verified needs its shape');
+  assert.equal(pricingWith((raw) => delete raw.providers.exa.highlightsVerification).ok, false, 'verified needs its basis');
+  assert.equal(pricingWith((raw) => (raw.providers.exa.highlightsVerifiedFor.type = 'auto')).ok, false, 'only lite can be verified');
+  assert.equal(pricingWith((raw) => (raw.providers.exa.highlightsVerifiedFor.maxNumResults = 11)).ok, false);
 });
 
 test('meter: specs outside the approved one-unit shapes are rejected', () => {
@@ -162,7 +180,7 @@ test('meter: Brave success settles one request; a parsed error body is released'
 });
 
 test('meter: Exa is charged the full reservation while highlight billing is unverified; costDollars kept separately', async () => {
-  const h = await meterHarness();
+  const h = await meterHarness({ overrides: { pricing: pricingWith((raw) => (raw.providers.exa.highlightsBilling = 'unverified')) } });
   try {
     h.api.respond((_req, res) => json(res, 200, { requestId: 'req_abc123', results: [], costDollars: { total: 0.004 } }));
     const ok = await h.meter.dispatch(EXA, ctx());
@@ -184,13 +202,37 @@ test('meter: Exa is charged the full reservation while highlight billing is unve
     await h.cleanup();
   }
 
-  const verified = await meterHarness({ overrides: { pricing: pricingWith((raw) => (raw.providers.exa.highlightsBilling = 'verified')) } });
+});
+
+test('meter: with verified highlight billing (tracked pricing), Exa reserves $0.004 for the verified shape and never charges less', async () => {
+  const h = await meterHarness();
   try {
-    verified.api.respond((_req, res) => json(res, 200, { results: [], costDollars: { total: 0.004 } }));
-    await verified.meter.dispatch(EXA, ctx());
-    assert.equal(verified.ledger.usage('exa').windowUsed, 4_000, 'once verified, the reported estimate is charged');
+    h.api.respond((_req, res) => json(res, 200, { results: [], costDollars: { total: 0.004 } }));
+    const ok = await h.meter.dispatch(EXA, ctx());
+    assert.equal(ok.charged, 0.004);
+    assert.equal(h.ledger.usage('exa').windowUsed, 4_000);
+
+    h.api.respond((_req, res) => json(res, 200, { results: [], costDollars: { total: 0.001 } }));
+    await h.meter.dispatch(EXA, ctx());
+    assert.equal(h.ledger.usage('exa').windowUsed, 8_000, 'a lower costDollars never lowers the charge');
+
+    h.api.respond((_req, res) => json(res, 200, { results: [] }));
+    await h.meter.dispatch(EXA, ctx());
+    assert.equal(h.ledger.usage('exa').windowUsed, 12_000, 'missing costDollars keeps the reservation');
+
+    h.api.respond((_req, res) => json(res, 200, { results: [], costDollars: { total: 0.004 } }));
+    await h.meter.dispatch({ ...EXA, highlightsMaxCharacters: 3000 } as MeteredSpec, ctx());
+    assert.equal(h.ledger.usage('exa').windowUsed, 26_000, 'outside the verified shape: worst case reserved and charged');
+
+    h.api.respond((_req, res) => json(res, 200, { results: [], costDollars: { total: 0.005 } }));
+    const dear = await h.meter.dispatch(EXA, ctx());
+    assert.equal(dear.charged, 0.005, 'the higher reported cost is recorded');
+    assert.deepEqual(h.meter.usable('exa'), { usable: false, reason: 'unexpected_cost' }, 'anything above $0.004 blocks Exa');
+    const requests = h.api.requests.length;
+    await assert.rejects(h.meter.dispatch(EXA, ctx()), (e) => e instanceof MeteredProviderError && e.kind === 'not_usable');
+    assert.equal(h.api.requests.length, requests, 'a blocked provider is never dispatched');
   } finally {
-    await verified.cleanup();
+    await h.cleanup();
   }
 });
 

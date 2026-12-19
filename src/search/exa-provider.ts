@@ -1,7 +1,7 @@
 import * as z from 'zod/v4';
 
 import type { Logger } from '../utils/logger.js';
-import { clientKeyFor, type ExaSpec, type Meter } from './meter.js';
+import { clientKeyFor, EXA_HIGHLIGHT_CHARACTERS, type ExaSpec, type Meter } from './meter.js';
 import { freshnessStart, meteredProbe, meteredResponse, resultArray, toCandidates } from './metered-common.js';
 import { SearchProviderError, type SearchProvider } from './types.js';
 
@@ -35,7 +35,7 @@ export function createExaProvider(options: { meter: Meter; logger?: Logger; now?
         query: request.query,
         type: 'lite',
         numResults: 10,
-        highlightsMaxCharacters: 2_000,
+        highlightsMaxCharacters: EXA_HIGHLIGHT_CHARACTERS,
         ...(request.includeDomains?.length ? { includeDomains: request.includeDomains } : {}),
         ...(request.excludeDomains?.length ? { excludeDomains: request.excludeDomains } : {}),
         ...(request.freshness ? { startPublishedDate: freshnessStart(request.freshness, now()) } : {}),
