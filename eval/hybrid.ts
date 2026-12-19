@@ -77,8 +77,13 @@ export const EXA_REQUEST_CAP = 48;
 export const EXA_VERIFIED_RESERVATION = 4_000;
 /** 48 × $0.004. */
 export const EXA_SPEND_CAP = EXA_REQUEST_CAP * EXA_VERIFIED_RESERVATION;
-/** Meter daily fraction for this process: floor(allowance × fraction) holds 48 reservations and not 49. */
-export const HYBRID_DAILY_FRACTION = 0.0215;
+/**
+ * Meter daily fraction for this process. The ledger caps one client at half the daily cap, so the
+ * binding limit is floor(floor(allowance × fraction) / 2): at the 9,000,000 µUSD Exa allowance that
+ * is 193,499 µUSD, which holds 48 reservations of 4,000 and not 49 (owner-approved: at most 48
+ * requests, $0.192). The daily cap itself (386,999 µUSD) would hold 96.
+ */
+export const HYBRID_DAILY_FRACTION = 0.043;
 export const HYBRID_PAUSE_MS = 10_000;
 export const HYBRID_BUDGETS: readonly number[] = [800, 2_500, 6_000];
 export const GATE_BUDGET = 2_500;

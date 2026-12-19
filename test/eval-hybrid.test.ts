@@ -13,6 +13,7 @@ import {
   buildHybridMeter,
   computeG4H,
   EXA_REQUEST_CAP,
+  EXA_VERIFIED_RESERVATION,
   exaCapacity,
   HYBRID_DAILY_FRACTION,
   hybridMain,
@@ -315,23 +316,73 @@ test('selection: 30 core held-out tasks without NA-2 and NA-3 plus 18 supplement
   assert.throws(() => selectHybridTasks(draft, supplementary), /not frozen: SD-2/);
 });
 
-test('cap math: daily fraction 0.0215 gives a daily cap of 48 reservations, but the per-client cap holds only 24, so the plan is refused', () => {
+test('cap math: daily fraction 0.043 gives a per-client cap of exactly 48 reservations, not 49, so --check passes the capacity check', () => {
   const capacity = exaCapacity(9_000_000);
-  assert.equal(HYBRID_DAILY_FRACTION, 0.0215);
+  assert.equal(HYBRID_DAILY_FRACTION, 0.043);
+  // The same floating-point expressions as the meter (meter.ts dailyLimit, clientDailyLimit):
+  // floor(9,000,000 × 0.043) is 386,999 (the product is 386,999.99999999994; exactly 387,000).
+  const meterDaily = Math.floor(9_000_000 * HYBRID_DAILY_FRACTION);
+  const meterClient = Math.floor(meterDaily / 2);
+  assert.equal(meterDaily, 386_999);
+  assert.equal(meterClient, 193_499);
+  assert.equal(capacity.dailyCap, meterDaily);
+  assert.equal(capacity.clientCap, meterClient);
+  // The per-client cap (half the daily cap) binds: 48 × 4,000 = 192,000 fits, 49 × 4,000 = 196,000 does not.
+  assert.ok(48 * EXA_VERIFIED_RESERVATION <= meterClient && 49 * EXA_VERIFIED_RESERVATION > meterClient);
+  assert.equal(capacity.requestsByClientCap, 48);
+  assert.equal(capacity.requestsByDailyCap, 96);
+  assert.equal(capacity.requests, 48);
+  assert.equal(capacity.requests, EXA_REQUEST_CAP, 'the ledger holds exactly the in-process cap');
+  assert.equal(EXA_REQUEST_CAP * EXA_VERIFIED_RESERVATION, 192_000, 'owner-approved: at most 48 requests, $0.192');
+
+  // --check at the pre-registered fraction passes the capacity check and returns a plan.
+  const dirs = tempDirs();
+  try {
+    const plan = prepareHybrid(['--check'], exaEnv(), { now: () => NOW, privateDir: dirs.privateDir, snapshotsDir: dirs.snapshotsDir }) as HybridPlan;
+    assert.equal(plan.mode, 'check');
+    assert.equal(plan.dailyFraction, 0.043);
+    assert.deepEqual(plan.capacity, capacity);
+  } finally {
+    dirs.cleanup();
+  }
+
+  // The earlier fraction 0.0215: daily cap 193,499 (48 reservations), but the per-client cap holds
+  // only 24, so the plan is refused.
+  const earlier = exaCapacity(9_000_000, 0.0215);
   // floor(9,000,000 × 0.0215) in floating point is 193,499 (the exact product is 193,500): still 48 × 4,000 and not 49.
-  assert.equal(capacity.dailyCap, 193_499);
-  assert.equal(capacity.requestsByDailyCap, 48);
-  assert.ok(48 * 4_000 <= capacity.dailyCap && 49 * 4_000 > capacity.dailyCap);
+  assert.equal(earlier.dailyCap, 193_499);
+  assert.equal(earlier.requestsByDailyCap, 48);
+  assert.ok(48 * 4_000 <= earlier.dailyCap && 49 * 4_000 > earlier.dailyCap);
   // The ledger also caps one client at half the daily limit (meter.ts clientDailyLimit).
-  assert.equal(capacity.clientCap, 96_749);
-  assert.equal(capacity.requestsByClientCap, 24);
-  assert.equal(capacity.requests, 24);
+  assert.equal(earlier.clientCap, 96_749);
+  assert.equal(earlier.requestsByClientCap, 24);
+  assert.equal(earlier.requests, 24);
 
   assert.throws(
-    () => prepareHybrid(['--check'], exaEnv(), { now: () => NOW }),
+    () => prepareHybrid(['--check'], exaEnv(), { now: () => NOW, dailyFraction: 0.0215 }),
     (error: Error) => error instanceof RefusalError && /per-client daily cap/.test(error.message) && /holds only 24/.test(error.message) && !error.message.includes(EXA_KEY)
   );
   assert.equal(exaCapacity(9_000_000, 0.043).requests, 48, 'a fraction whose per-client half holds 48');
+});
+
+test('cap math: at the pre-registered fraction the production meter and ledger accept 48 Exa requests from one client and refuse the 49th', async () => {
+  const dirs = tempDirs();
+  const ledger = attestedLedger(dirs.ledgerPath);
+  try {
+    const { meter, urls } = exaMeter(ledger, (call) => exaOk(`cap${call}`), HYBRID_DAILY_FRACTION);
+    const dispatch = (i: number) =>
+      meter.dispatch(
+        { provider: 'exa', query: `cap check ${i}`, type: 'lite', numResults: 10, highlightsMaxCharacters: 2_000 },
+        { signal: new AbortController().signal, deadline: Date.now() + 60_000, toolCallId: `cap-${i}`, clientKey: 'cap-client' }
+      );
+    for (let i = 1; i <= 48; i += 1) await dispatch(i);
+    assert.equal(urls.length, 48);
+    await assert.rejects(dispatch(49), (error: Error & { kind?: string; reason?: string }) => error.kind === 'budget_exhausted' && error.reason === 'client_cap');
+    assert.equal(urls.length, 48, 'the 49th request is never sent');
+  } finally {
+    ledger.close();
+    dirs.cleanup();
+  }
 });
 
 test('prepareHybrid refusals: flags, Exa not enabled, non-loopback SearXNG, late in the UTC day, outputs already present', () => {
@@ -575,8 +626,8 @@ test('run: a ledger refusal (daily or per-client cap) stops the run before anyth
     tiny.dirs.cleanup();
   }
 
-  // At the pre-registered fraction, the ledger's per-client cap refuses the 25th request.
-  const real = harness({ dailyFraction: HYBRID_DAILY_FRACTION });
+  // At the earlier fraction 0.0215, the ledger's per-client cap refuses the 25th request.
+  const real = harness({ dailyFraction: 0.0215 });
   try {
     const output = await real.run(coreTasks(26));
     assert.equal(real.urls.length, 24);
@@ -586,6 +637,20 @@ test('run: a ledger refusal (daily or per-client cap) stops the run before anyth
   } finally {
     real.ledger.close();
     real.dirs.cleanup();
+  }
+
+  // At the pre-registered fraction 0.043 the ledger holds all 48: the in-process cap stops the run,
+  // never a ledger refusal.
+  const approved = harness({ dailyFraction: HYBRID_DAILY_FRACTION });
+  try {
+    const output = await approved.run(coreTasks(50));
+    assert.equal(approved.urls.length, 48);
+    assert.equal(output.stopped, 'exa_cap');
+    assert.ok(output.tasks.slice(0, 48).every((t) => t.arms.X.status === 'ok'));
+    assert.deepEqual(output.tasks.slice(48).map((t) => t.arms.X.status), ['not_run', 'not_run']);
+  } finally {
+    approved.ledger.close();
+    approved.dirs.cleanup();
   }
 });
 
