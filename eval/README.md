@@ -8,13 +8,15 @@ Measures whether each pipeline stage earns its place, on frozen inputs. Not part
 npm run search:up                                   # local SearXNG on 127.0.0.1:3003
 npm run eval:snapshot -- --check                    # all refusal checks, contacts nothing
 npm run eval:snapshot                               # all 48 tasks; or --split dev | --only SD-1,AU-2
-npm run eval:score -- --snapshot 2026-12-20         # default: latest snapshot, budgets 800,2500,6000, split all
+npm run eval:score -- --snapshot 2026-12-20         # default: latest snapshot, budgets 800,2500,6000, split all, set all
+npm run eval:score -- --set supplementary --split heldout
+npm run eval:hybrid -- --check                      # G4-H capped hybrid run: refusal checks and plan only
 npm run eval:typecheck                              # type-checks eval/ (it is outside the build)
 ```
 
 `eval:snapshot` runs the tasks one at a time, 10 s apart, through the normal guarded pipeline (same fetcher, SSRF guard, User-Agent and per-host limits) with `maxPages: 8`. It writes `eval/snapshots/<date>/<id>.json` (provider responses, every page read with 2xx as Markdown plus metadata, failures as codes, timings, engine diagnostics) and `manifest.json` (task ids and splits, SearXNG version and enabled engines, start/end time, code commit). A task with no candidates and unresponsive engines (or a failed search) is retried once at the end of the run, at least 10 minutes later, then marked `engine_failure`. SearXNG requests use the same persistent per-engine quotas and spacing as the MCP server (`searxng-engine-usage.sqlite` next to the usage ledger; see `npm run search:engine-usage`); engines left out by them are recorded as `enginesSkipped`. It refuses to start when the engine usage store is not usable, when today's snapshot exists, when `SEARXNG_BASE_URL` (default `http://127.0.0.1:3003`) is not loopback, or when any metered-provider setting is in the environment.
 
-`eval:score` is offline: it replays the snapshot through the real stage functions and writes `eval/reports/<snapshot date>.md` (`-dev`/`-heldout` suffix with `--split`). It refuses while any label is not `frozen` (`--allow-draft` exists for harness checks only).
+`eval:score` is offline: it replays the snapshot through the real stage functions and writes `eval/reports/<snapshot>[-<set>][-<split>].md`. `--set core|supplementary|all` (default all) chooses the task files; each set gets its own sections and no number is pooled across sets. It refuses while any selected label is not `frozen` (`--allow-draft` exists for harness checks only).
 
 ## SearXNG only, Brave excluded
 
@@ -39,6 +41,11 @@ D (neural reranking) is added in M5-T3. All variants use the same pages and the 
 - **Evidence stage** (engine failures excluded): *answer-bearing* = tasks whose packed result holds a passage matching an answer pattern (`answerMode: "all"`: every pattern matched somewhere); MRR, nDCG@5 and P@5 over the presented passages sorted by rank, binary labels, nDCG's ideal computed from the relevant passages in that list; duplicate rate (pairs with token Jaccard ≥ 0.8); hosts (distinct evidence hosts); estimated tokens (`budget.estimated`); freshness (time-sensitive tasks: share of evidence sources dated inside the `freshness` window, `year` when unset).
 - **Gate G4** at 2,500: C answer-bearing ≥ A + 3 and ≥ B + 3. **Navigation penalty**: keep on only if no task loses its answer and at least as many tasks improve in first answer rank as get worse.
 - Per-category and per-task tables are at 2,500. Per task: first answer-bearing rank per variant (`–` none, `n/a` no pattern).
+- **Unsupported**: a task whose `unsupportedOn` lists the scored arm (stored snapshots are arm `searxng`) is listed in its own table and left out of every success and failure count (search, retrieval, evidence, G4); the G4 section names what it would have contributed.
+- **Navigational** tasks succeed when the expected source is among the listed sources.
+- **Rubric** (tasks with `facets`, both sets; `eval/rubric.ts`): facet coverage (facets whose pattern matches a presented passage ÷ facets; A: titles and snippets), sides present (0–2), distinct registrable domains (eTLD+1 by a small documented suffix table) and source types among evidence sources (a host under the task's `primaryDomains` is primary; news.ycombinator.com, reddit.com, stackoverflow.com, *.stackexchange.com and lobste.rs are community; dev.to and medium.com are blog; anything else is other), freshness (dated evidence sources inside `windowDays`), primary-source share, tokens per covered facet (none covered: not averaged, counted).
+- **Citation accuracy** (every variant but A): each evidence passage must occur verbatim, whitespace normalised, in the converted page it cites (provider excerpts: the excerpt text; snippets: the snippet). Violations are listed by task, budget, variant and evidence id; `blocks_in_order` means every block is on the page in order but not contiguously (e.g. two passages merged across a heading).
+- **Token budget**: every packed result's stated estimate and its re-measure must be within the budget.
 
 ## Dev and held-out
 
@@ -80,7 +87,7 @@ Post-freeze label fixes (2026-12-19, review, before any run scored these tasks):
 
 Per task: `facets` (2-4 points good evidence should cover; `patterns` are case-insensitive hints, any match, and a human confirms), `sides` (exactly two opposing positions, for consensus/disagreement tasks), `sourceMix` (`types` that should appear; `primaryDomains` are the authoritative hosts, optionally with a path prefix, and everything else counts as secondary or anecdotal, which keeps official and anecdotal evidence separable for `X-CM`), `windowDays` (time-sensitive tasks), `validOn` (recorded values). `expectSources` and `answerPatterns` are empty.
 
-Measures (scorer extension pending): facet coverage, perspectives (sides present), source diversity and types, freshness against `windowDays`, authority (primary vs other domains), citation accuracy, context efficiency. Relevance and authority need human judgement; no LLM-only judgement is reported as a result.
+Measures (`eval:score`, `eval:hybrid`): facet coverage, perspectives (sides present), source diversity and types, freshness against `windowDays`, authority (primary-source share), citation accuracy, context efficiency (tokens per covered facet). Relevance and authority need human judgement (the review sheet below); no LLM-only judgement is reported as a result.
 
 Current information (`X-CU`, run planned 2026-12-20):
 
@@ -89,6 +96,21 @@ Current information (`X-CU`, run planned 2026-12-20):
 
 X-AD-1 and X-AD-3 also record the latest survey edition (Stack Overflow 2026, State of JS 2025) with `validOn` 2026-12-19.
 
+## Hybrid run (G4-H)
+
+`eval:hybrid` is the owner-approved capped run of the G4 amendment of 2026-12-19 (`docs/web-search/08-implementation-plan.md`, "G4 amendment 2026-12-19"; the five pass criteria are defined there and computed automatically at the end of the report). Operator only:
+
+```sh
+WEB_SEARCH_EXA_ENABLED=true EXA_API_KEY=… npm run eval:hybrid -- --check   # refusal checks and the plan; contacts nothing, writes nothing
+WEB_SEARCH_EXA_ENABLED=true EXA_API_KEY=… npm run eval:hybrid -- --run     # the live run; there is no retry mode
+```
+
+- Tasks are fixed: the 30 core held-out tasks without NA-2 and NA-3, and the 18 supplementary held-out tasks (48); every label must be frozen.
+- Arm S: the production SearXNG provider with the shared engine usage store and pacer, no response cache, loopback only, same task arguments as `eval:snapshot`. Arm X: exactly one Exa `lite` request per task (10 results, highlights ≤ 2,000 characters, $0.004 reserved and asserted before each request) through the production meter and ledger, built with the Exa key only (Brave and Tavily are never constructed). Arm H: S and X candidates through the production `rankCandidates`. Each URL is fetched once per task (robots.txt and the SSRF guard apply) and every arm and variant sees the same converted page. Variants A, B, C, C0, E at 800, 2,500 and 6,000 tokens.
+- Spending: meter daily fraction 0.0215, an in-process cap of 48 dispatches, tasks at least 10 s apart; it refuses to start if the ledger has any Exa row today (UTC), Exa is not usable, less than 90 minutes remain in the UTC day, or the ledger caps cannot hold 48 requests. It stops on the first billing or ledger refusal (402, 429, budget or daily cap, unexpected cost, unhealthy ledger); a 5xx or timeout leaves that task's X arm as `exa_failure`. Make sure nothing else uses a metered provider during the run (criterion 5 counts every ledger row in the run window).
+- Known blocker: at 0.0215 the ledger's per-client daily cap (half the daily cap) holds 24 requests, not 48, so `--check` refuses until the owner decides how to proceed.
+- Stored (all under `eval/private/`, git-ignored): `<date>-hybrid.json` and `<date>-hybrid.md` (numbers, booleans, counts, latency, cost, failure codes and task ids only; nothing derived from Exa content: no URL, host, title, highlight or page text of arms X or H), and `<date>-review-sheet.md` (the owner's relevance and authority sheet: arm S, supplementary held-out tasks, variant C at 2,500, top 5 passages). Arm S is also written as an ordinary snapshot, `eval/snapshots/<date>-hybrid-s/`, which `eval:score -- --snapshot <date>-hybrid-s` replays.
+
 ## Retention
 
-Snapshots are local and git-ignored (`eval/snapshots/`, `eval/answers/`). They contain third-party page text for evaluation only: never commit or share them. Keep at most the two most recent snapshot directories and delete older ones. Reports in `eval/reports/` hold metrics and task ids only and are tracked.
+Snapshots and hybrid-run outputs are local and git-ignored (`eval/snapshots/`, `eval/answers/`, `eval/private/`). They contain third-party page text for evaluation only: never commit or share them. Keep at most the two most recent snapshot directories and delete older ones. Reports in `eval/reports/` hold metrics and task ids only and are tracked.
