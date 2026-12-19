@@ -187,6 +187,8 @@ function serviceConfig(): AppConfig {
     publicBaseUrl: undefined,
     corsOrigins: [],
     allowedHosts: [],
+    // These tests target the page's redirect hops; robots.txt deadlines are covered in robots-policy.test.ts.
+    respectRobotsTxt: false,
     serverName: 'web-fetch-mcp',
     serverVersion: '1.0.0'
   };

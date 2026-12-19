@@ -208,6 +208,11 @@ export async function startFixtureSite(): Promise<FixtureSite> {
   const { server, baseUrl } = await startHttpServer((req: IncomingMessage, res: ServerResponse) => {
     const host = String(req.headers['x-fixture-host'] ?? '');
     const path = new URL(req.url ?? '/', 'http://x').pathname;
+    // An unconfigured robots.txt answers 404 (RFC 9309: everything allowed) and is not a page hit.
+    if (path === '/robots.txt' && !behaviours.has(`${host}${path}`)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' }).end('not found');
+      return;
+    }
     const hit: FixtureHit = { host, path, start: Date.now(), aborted: false };
     hits.push(hit);
     active.set(host, (active.get(host) ?? 0) + 1);

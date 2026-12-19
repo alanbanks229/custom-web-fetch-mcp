@@ -3,6 +3,7 @@ import type { Logger } from '../utils/logger.js';
 import { convertToMarkdown, type ConversionOptions, type PageMetadata } from './converter.js';
 import { WebFetchError, toWebFetchError } from './errors.js';
 import { fetchUrl, type ContentKind } from './fetcher.js';
+import { createRobotsPolicy, sharedRobotsPolicy, type RobotsGate } from './robots.js';
 import type { LookupFunction } from '../utils/validators.js';
 import { tokenizeMarkdownBlocks } from './web-fetch.js';
 
@@ -11,8 +12,8 @@ import { tokenizeMarkdownBlocks } from './web-fetch.js';
  * so there is one SSRF-guarded fetch path and one converter.
  *
  * Nothing in a request can permit private hosts or replace the fetch function: those are
- * constructor seams for tests only. The service keeps no cache and writes no log lines (so
- * `web_fetch` logs exactly what it logged before the refactor).
+ * constructor seams for tests only. The service keeps no page cache (the robots.txt policy caches
+ * per origin) and writes no log lines (so `web_fetch` logs exactly what it logged before the refactor).
  */
 export interface DocumentRequest extends ConversionOptions {
   readonly url: string;
@@ -58,17 +59,20 @@ export interface DocumentServiceOptions {
   readonly fetchFn?: typeof fetch;
   /** Test seam only (resolves fixture hostnames). Never derived from a request. */
   readonly lookup?: LookupFunction;
+  /** Test seam only: the robots.txt policy. Ignored when `respectRobotsTxt` is false. */
+  readonly robots?: RobotsGate;
 }
 
 /** A document whose trimmed Markdown is shorter than this is thin. */
 export const THIN_CONTENT_CHARS = 400;
 
 export function createDocumentService(
-  config: Pick<AppConfig, 'requestTimeoutMs' | 'maxFetchBytes' | 'maxRedirects' | 'userAgent'>,
+  config: Pick<AppConfig, 'requestTimeoutMs' | 'maxFetchBytes' | 'maxRedirects' | 'userAgent' | 'respectRobotsTxt'>,
   // Part of the planned signature; unused so that web_fetch's log lines stay unchanged.
   _logger: Logger,
   options: DocumentServiceOptions = {}
 ): DocumentService {
+  const robots = resolveRobots(config, options);
   return async (request: DocumentRequest) => {
     const timeoutMs = checkInteger(request.timeoutMs, 'timeoutMs', 1, config.requestTimeoutMs);
     const maxBytes =
@@ -91,6 +95,7 @@ export function createDocumentService(
       allowPrivateHosts: options.allowPrivateHosts,
       fetchFn: options.fetchFn,
       ...(options.lookup ? { lookup: options.lookup } : {}),
+      ...(robots ? { robots } : {}),
       signal: request.signal
     });
     const convertStarted = Date.now();
@@ -131,6 +136,29 @@ export function createDocumentService(
       timings
     };
   };
+}
+
+/**
+ * robots.txt is respected unless the configuration says `respectRobotsTxt: false` (an absent value
+ * means true). With test seams the policy fetches through the same seams and keeps its own cache;
+ * production shares one process-wide cache.
+ */
+function resolveRobots(
+  config: Pick<AppConfig, 'userAgent' | 'respectRobotsTxt'>,
+  options: DocumentServiceOptions
+): RobotsGate | undefined {
+  if (config.respectRobotsTxt === false) return undefined;
+  if (options.robots) return options.robots;
+  if (options.allowPrivateHosts || options.fetchFn || options.lookup) {
+    return createRobotsPolicy({
+      userAgent: config.userAgent,
+      allowPrivateHosts: options.allowPrivateHosts,
+      fetchFn: options.fetchFn,
+      lookup: options.lookup
+    });
+  }
+
+  return sharedRobotsPolicy(config.userAgent);
 }
 
 /**

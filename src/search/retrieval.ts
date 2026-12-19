@@ -100,6 +100,8 @@ export function classifyFetchError(error: unknown): string {
       return 'too_large';
     case 'UNSUPPORTED_CONTENT':
       return 'unsupported_type';
+    case 'ACCESS_DENIED':
+      return 'robots_disallowed';
     default:
       return 'network';
   }

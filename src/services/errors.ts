@@ -1,6 +1,8 @@
 export type WebFetchErrorType =
   | 'INVALID_URL'
   | 'UNSAFE_URL'
+  /** The site's robots.txt does not let this server fetch the URL (details: `robots_txt`). */
+  | 'ACCESS_DENIED'
   | 'TIMEOUT'
   | 'NETWORK'
   | 'HTTP_ERROR'

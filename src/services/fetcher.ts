@@ -1,4 +1,5 @@
 import { WebFetchError, isWebFetchError } from './errors.js';
+import type { RobotsGate } from './robots.js';
 import { createGuardedFetch, isUnsafeAddressError } from '../utils/guarded-fetch.js';
 import {
   HostResolutionError,
@@ -22,6 +23,12 @@ export interface FetchUrlOptions {
   readonly lookup?: LookupFunction;
   /** Caller cancellation. When it aborts, the fetch stops and throws `ABORTED`. A timeout still throws `TIMEOUT`. */
   readonly signal?: AbortSignal;
+  /**
+   * robots.txt check for the first URL and every redirect hop, before each is requested (throws
+   * `ACCESS_DENIED`). Absent means no check at this level; the document service supplies one
+   * unless RESPECT_ROBOTS_TXT=false.
+   */
+  readonly robots?: RobotsGate;
 }
 
 export interface FetchResult {
@@ -42,6 +49,7 @@ export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Prom
   const deadline = Date.now() + options.timeoutMs;
   const bound: SafetyCheckBound = { signal: options.signal, deadline };
   await assertSafeUrl(currentUrl, options.allowPrivateHosts, options.lookup, bound);
+  await options.robots?.assertAllowed(currentUrl, bound);
 
   let redirectCount = 0;
 
@@ -88,6 +96,7 @@ export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Prom
 
         currentUrl = toRedirectUrl(location, currentUrl);
         await assertSafeUrl(currentUrl, options.allowPrivateHosts, options.lookup, bound);
+        await options.robots?.assertAllowed(currentUrl, bound);
         redirectCount += 1;
         continue;
       }
@@ -248,7 +257,7 @@ function timeoutError(): WebFetchError {
  * allows. The timer and the abort listener are removed however it ends; a late result or
  * rejection of `work` is absorbed.
  */
-async function withinBound<T>(work: () => Promise<T>, { signal, deadline }: SafetyCheckBound): Promise<T> {
+export async function withinBound<T>(work: () => Promise<T>, { signal, deadline }: SafetyCheckBound): Promise<T> {
   if (!signal && deadline === undefined) {
     return work();
   }

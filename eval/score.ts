@@ -83,6 +83,8 @@ export function errorForFailure(code: string): Error {
       return new WebFetchError('SIZE_LIMIT', 'recorded too_large');
     case 'unsupported_type':
       return new WebFetchError('UNSUPPORTED_CONTENT', 'recorded unsupported_type');
+    case 'robots_disallowed':
+      return new WebFetchError('ACCESS_DENIED', 'recorded robots_disallowed', { details: 'robots_txt' });
     default:
       return new WebFetchError('NETWORK', `recorded ${code}`);
   }
