@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { loadTasks, mergeTaskSets, parseTasks, type EvalTask } from '../eval/common.js';
+import { SUPPLEMENTARY_TASKS_FILE, loadTasks, mergeTaskSets, parseTasks, type EvalTask } from '../eval/common.js';
 
 const base = {
   id: 'T-1',
@@ -125,4 +126,84 @@ test('core task file: frozen, owner-approved label changes present', () => {
 
   assert.ok(get('NF-2').expectSources.includes('github.com/valkey-io/valkey'));
   assert.ok(get('NF-2').answerPatterns.some((pattern) => new RegExp(pattern, 'i').test('# Accept connections on the specified port, default is 6379 (IANA #815344).')));
+});
+
+test('supplementary task file: 24 frozen tasks, 6 categories x 4, X-*-1 dev, ids unique across both sets', () => {
+  const supplementary = loadTasks({ set: 'supplementary' });
+  assert.equal(supplementary.length, 24);
+  assert.ok(supplementary.every((task) => task.set === 'supplementary' && task.labelStatus === 'frozen'));
+  const prefixes = ['X-EX', 'X-CO', 'X-AD', 'X-CP', 'X-CU', 'X-CM'];
+  for (const prefix of prefixes) {
+    const group = supplementary.filter((task) => task.id.startsWith(`${prefix}-`));
+    assert.deepEqual(
+      group.map((task) => task.id),
+      [1, 2, 3, 4].map((n) => `${prefix}-${n}`),
+      prefix
+    );
+    assert.equal(new Set(group.map((task) => task.category)).size, 1, prefix);
+    assert.deepEqual(
+      group.map((task) => task.split),
+      ['dev', 'heldout', 'heldout', 'heldout'],
+      prefix
+    );
+  }
+
+  const all = loadTasks({ set: 'all' });
+  assert.equal(all.length, 72);
+  assert.equal(new Set(all.map((task) => task.id)).size, 72);
+  assert.throws(() => parseTasks(readFileSync(SUPPLEMENTARY_TASKS_FILE, 'utf8'), { set: 'core' }), /expected core/);
+});
+
+test('supplementary tasks: rubric fields complete; no facet or side pattern matches the task query', () => {
+  for (const task of loadTasks({ set: 'supplementary' })) {
+    const facets = task.facets ?? [];
+    assert.ok(facets.length >= 2 && facets.length <= 4, task.id);
+    assert.ok(task.sourceMix && task.sourceMix.types.length > 0, task.id);
+    assert.deepEqual(task.answerPatterns, [], task.id);
+    if (task.sides) assert.equal(task.sides.length, 2, task.id);
+    if (task.timeSensitive) assert.ok(task.windowDays, task.id);
+    for (const facet of [...facets, ...(task.sides ?? [])]) {
+      for (const pattern of facet.patterns) assert.doesNotMatch(task.query, new RegExp(pattern, 'i'), `${task.id}/${facet.id}`);
+    }
+  }
+});
+
+test('supplementary tasks: consensus and disagreement tasks have sides; company tasks keep official sources separable', () => {
+  const byId = new Map<string, EvalTask>(loadTasks({ set: 'supplementary' }).map((task) => [task.id, task]));
+  for (const id of ['X-CO-1', 'X-CO-2', 'X-CO-3', 'X-CO-4', 'X-AD-4', 'X-CP-2']) assert.equal(byId.get(id)?.sides?.length, 2, id);
+  for (const id of ['X-CM-1', 'X-CM-2', 'X-CM-3', 'X-CM-4']) {
+    const mix = byId.get(id)?.sourceMix;
+    assert.ok(mix?.types.includes('company'), id);
+    assert.ok((mix?.primaryDomains.length ?? 0) > 0, id);
+  }
+  assert.deepEqual(byId.get('X-CM-2')?.sourceMix?.primaryDomains, ['anthropic.com']);
+});
+
+test('supplementary current-information tasks: recorded values match their primary-source wording', () => {
+  const byId = new Map<string, EvalTask>(loadTasks({ set: 'supplementary' }).map((task) => [task.id, task]));
+  const covers = (id: string, facetId: string, text: string) => {
+    const facet = byId.get(id)?.facets?.find((candidate) => candidate.id === facetId);
+    assert.ok(facet, `${id}/${facetId}`);
+    return facet.patterns.some((pattern) => new RegExp(pattern, 'i').test(text));
+  };
+
+  for (const id of ['X-CU-1', 'X-CU-2', 'X-CU-3']) assert.equal(byId.get(id)?.validOn, '2026-12-19', id);
+  assert.equal(byId.get('X-CU-4')?.validOn, undefined);
+
+  assert.ok(covers('X-CU-1', 'version', 'Kubernetes v1.38: The Lotus of the Heart'));
+  assert.ok(!covers('X-CU-1', 'version', 'Kubernetes v1.37 is the previous release'));
+  assert.ok(covers('X-CU-1', 'release-date', 'Released December 16, 2026'));
+  assert.ok(covers('X-CU-1', 'notable-changes', 'Pod-level resources graduate to stable'));
+
+  assert.ok(covers('X-CU-2', 'headline', 'Over the last 12 months, the all items index increased 3.7 percent before seasonal adjustment.'));
+  assert.ok(!covers('X-CU-2', 'headline', 'Over the last 12 months, the all items index increased 2.7 percent before seasonal adjustment.'));
+  assert.ok(covers('X-CU-2', 'month', 'CONSUMER PRICE INDEX - NOVEMBER 2026'));
+  assert.ok(covers('X-CU-2', 'monthly', 'The CPI-U decreased 0.1 percent on a seasonally adjusted basis in November'));
+
+  assert.ok(covers('X-CU-3', 'name', 'The Fusaka upgrade activated on mainnet'));
+  assert.ok(covers('X-CU-3', 'activation-date', 'Fusaka went live on December 3, 2025'));
+  assert.ok(covers('X-CU-3', 'changes', 'PeerDAS (EIP-7594) lets nodes sample blob data'));
+
+  assert.ok(covers('X-CU-4', 'dated', 'OpenAI released a new model on December 11, 2026.'));
+  assert.ok(!covers('X-CU-4', 'dated', 'Published December 18, 2026. Share on social media'));
 });

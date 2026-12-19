@@ -68,6 +68,21 @@ All 48 core tasks are `frozen`. Owner-approved changes to the draft labels:
 
 No task was removed. Any later change is listed here with its reason, and every variant is re-scored.
 
+## Supplementary set
+
+`eval/tasks-supplementary.jsonl`: 24 rubric-scored tasks (`set: "supplementary"`, ids `X-`), six categories of four: exploratory (`X-EX`), community opinion (`X-CO`), adoption (`X-AD`), comparison (`X-CP`), current information (`X-CU`), company (`X-CM`). `X-*-1` is `dev`, the other three `heldout`. Labels written from primary sources before any run and frozen 2026-12-19. Reported separately from core, never pooled. `loadTasks()` still loads core only; `loadTasks({ set: "supplementary" | "all" })` loads the rest (ids must be unique across both files).
+
+Per task: `facets` (2-4 points good evidence should cover; `patterns` are case-insensitive hints, any match, and a human confirms), `sides` (exactly two opposing positions, for consensus/disagreement tasks), `sourceMix` (`types` that should appear; `primaryDomains` are the authoritative hosts, optionally with a path prefix, and everything else counts as secondary or anecdotal, which keeps official and anecdotal evidence separable for `X-CM`), `windowDays` (time-sensitive tasks), `validOn` (recorded values). `expectSources` and `answerPatterns` are empty.
+
+Measures (scorer extension pending): facet coverage, perspectives (sides present), source diversity and types, freshness against `windowDays`, authority (primary vs other domains), citation accuracy, context efficiency. Relevance and authority need human judgement; no LLM-only judgement is reported as a result.
+
+Current information (`X-CU`, run planned 2026-12-20):
+
+- X-CU-1, X-CU-2, X-CU-3: recorded values, `validOn` 2026-12-19, chosen because none changes before 2026-12-20: Kubernetes 1.38 (2026-12-16; 1.39 not due before 2027), November 2026 CPI 3.7% year over year, -0.1% month (released 2026-12-10; next release 2027-01-13), Ethereum Fusaka (2025-12-03; Glamsterdam expected 2027-01-26). X-CU-3's window is 425 days, not one year, because Fusaka is about 12.5 months old at the run.
+- X-CU-4 (and core RN-3): value-agnostic facets: a release tied to its lab, a second model, a release date near a release verb, a lab announcement page among the sources.
+
+X-AD-1 and X-AD-3 also record the latest survey edition (Stack Overflow 2026, State of JS 2025) with `validOn` 2026-12-19.
+
 ## Retention
 
 Snapshots are local and git-ignored (`eval/snapshots/`, `eval/answers/`). They contain third-party page text for evaluation only: never commit or share them. Keep at most the two most recent snapshot directories and delete older ones. Reports in `eval/reports/` hold metrics and task ids only and are tracked.
