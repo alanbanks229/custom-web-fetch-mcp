@@ -58,7 +58,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     hfToken: emptyToUndefined(env.HF_TOKEN),
     publicBaseUrl: parsePublicBaseUrl(env.PUBLIC_BASE_URL),
     corsOrigins: splitList(env.CORS_ORIGIN),
-    allowedHosts: splitList(env.ALLOWED_HOSTS),
+    allowedHosts: parseAllowedHosts(env.ALLOWED_HOSTS),
     serverName: DEFAULT_SERVER_NAME,
     serverVersion: env.npm_package_version?.trim() || DEFAULT_SERVER_VERSION,
     search: loadSearchConfig(env)
@@ -164,6 +164,37 @@ function splitList(value: string | undefined): readonly string[] {
     .split(',')
     .map((entry) => entry.trim())
     .filter(Boolean);
+}
+
+/**
+ * The MCP SDK's Host-header check compares only the hostname of the Host header, lower-cased
+ * and with IPv6 in brackets (`new URL('http://' + host).hostname`). An entry with a port or a
+ * scheme therefore never matches and would reject every request, so it fails at startup instead.
+ * Entries are lower-cased, and a bare IPv6 literal such as `::1` is bracketed.
+ */
+export function parseAllowedHosts(value: string | undefined): readonly string[] {
+  return splitList(value).map((raw) => {
+    let entry = raw.toLowerCase();
+    if (!entry.startsWith('[') && /^[0-9a-f:.]+$/.test(entry) && (entry.match(/:/g)?.length ?? 0) >= 2) {
+      entry = `[${entry}]`;
+    }
+
+    let hostname: string | undefined;
+    try {
+      hostname = new URL(`http://${entry}`).hostname;
+    } catch {
+      hostname = undefined;
+    }
+
+    if (hostname !== entry) {
+      throw new Error(
+        `Environment variable ALLOWED_HOSTS: "${raw}" must be a hostname or IP address without a port or scheme ` +
+          '(for example: localhost,127.0.0.1,[::1],my-mac.local,192.168.1.50)'
+      );
+    }
+
+    return entry;
+  });
 }
 
 function parsePublicBaseUrl(value: string | undefined): string | undefined {
