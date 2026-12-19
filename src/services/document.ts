@@ -1,0 +1,162 @@
+import type { AppConfig } from '../config.js';
+import type { Logger } from '../utils/logger.js';
+import { convertToMarkdown, type ConversionOptions } from './converter.js';
+import { WebFetchError, toWebFetchError } from './errors.js';
+import { fetchUrl, type ContentKind } from './fetcher.js';
+import { tokenizeMarkdownBlocks } from './web-fetch.js';
+
+/**
+ * Shared "fetch and convert, unpaginated" service (ADR-04). `web_fetch` and search both use it,
+ * so there is one SSRF-guarded fetch path and one converter.
+ *
+ * Nothing in a request can permit private hosts or replace the fetch function: those are
+ * constructor seams for tests only. The service keeps no cache and writes no log lines (so
+ * `web_fetch` logs exactly what it logged before the refactor).
+ */
+export interface DocumentRequest extends ConversionOptions {
+  readonly url: string;
+  /** 1..config.requestTimeoutMs. Covers the whole fetch, redirects included; `signal` cannot extend it. */
+  readonly timeoutMs: number;
+  /** Defaults to config.maxFetchBytes and may not exceed it. */
+  readonly maxBytes?: number;
+  /** Caller cancellation: the fetch stops and throws `ABORTED`. The timeout still applies. */
+  readonly signal?: AbortSignal;
+  /** Accepted for the M3-T2 converter feature; no effect until it exists. Default false. */
+  readonly extractMetadata?: boolean;
+  /** Accepted for the M3-T2 converter feature; no effect until it exists. Default false. */
+  readonly flattenLayoutTables?: boolean;
+  /** Truncate at a block boundary; default unlimited. */
+  readonly maxMarkdownChars?: number;
+}
+
+export interface RetrievedDocument {
+  readonly requestedUrl: string;
+  readonly finalUrl: string;
+  readonly title?: string;
+  /** Full cleaned document, unpaginated (cut at a block boundary when `truncated`). */
+  readonly markdown: string;
+  readonly contentType: string;
+  readonly contentKind: ContentKind;
+  readonly statusCode: number;
+  readonly fetchedAt: string;
+  readonly contentBytes: number;
+  readonly metadata?: {
+    readonly publishedAt?: string;
+    readonly modifiedAt?: string;
+    readonly canonicalUrl?: string;
+    /** Which tag supplied publishedAt. */
+    readonly dateSource?: string;
+  };
+  readonly truncated: boolean;
+  readonly quality: { readonly chars: number; readonly thin: boolean };
+}
+
+export type DocumentService = (request: DocumentRequest) => Promise<RetrievedDocument>;
+
+export interface DocumentServiceOptions {
+  /** Test seam only. Never derived from a request. */
+  readonly allowPrivateHosts?: boolean;
+  /** Test seam only. Never derived from a request. */
+  readonly fetchFn?: typeof fetch;
+}
+
+/** A document whose trimmed Markdown is shorter than this is thin. */
+export const THIN_CONTENT_CHARS = 400;
+
+export function createDocumentService(
+  config: Pick<AppConfig, 'requestTimeoutMs' | 'maxFetchBytes' | 'maxRedirects' | 'userAgent'>,
+  // Part of the planned signature; unused so that web_fetch's log lines stay unchanged.
+  _logger: Logger,
+  options: DocumentServiceOptions = {}
+): DocumentService {
+  return async (request: DocumentRequest) => {
+    const timeoutMs = checkInteger(request.timeoutMs, 'timeoutMs', 1, config.requestTimeoutMs);
+    const maxBytes =
+      request.maxBytes === undefined
+        ? config.maxFetchBytes
+        : checkInteger(request.maxBytes, 'maxBytes', 1, config.maxFetchBytes);
+    const maxMarkdownChars =
+      request.maxMarkdownChars === undefined
+        ? undefined
+        : checkInteger(request.maxMarkdownChars, 'maxMarkdownChars', 1, Number.MAX_SAFE_INTEGER);
+
+    // Built field by field: a request object can never carry fetch options such as
+    // allowPrivateHosts, fetchFn or lookup into the fetcher.
+    const fetched = await fetchUrl(request.url, {
+      timeoutMs,
+      maxBytes,
+      maxRedirects: config.maxRedirects,
+      userAgent: config.userAgent,
+      allowPrivateHosts: options.allowPrivateHosts,
+      fetchFn: options.fetchFn,
+      signal: request.signal
+    });
+
+    let converted;
+    try {
+      converted = convertToMarkdown(fetched, {
+        selector: request.selector,
+        extractMain: request.extractMain,
+        includeLinks: request.includeLinks,
+        includeImages: request.includeImages
+      });
+    } catch (error) {
+      throw toWebFetchError(error, 'PARSE_ERROR');
+    }
+
+    const { markdown, truncated } = truncateAtBlockBoundary(converted.markdown, maxMarkdownChars);
+
+    return {
+      requestedUrl: request.url,
+      finalUrl: fetched.finalUrl,
+      title: converted.title,
+      markdown,
+      contentType: fetched.contentType,
+      contentKind: fetched.kind,
+      statusCode: fetched.status,
+      fetchedAt: fetched.fetchedAt,
+      contentBytes: fetched.contentBytes,
+      truncated,
+      quality: {
+        chars: markdown.length,
+        thin: markdown.trim().length < THIN_CONTENT_CHARS
+      }
+    };
+  };
+}
+
+/**
+ * Keeps whole blocks (as `web_fetch` pagination sees them) while the result stays within
+ * `maxChars`. Never cuts inside a block: if even the first block is longer than the limit,
+ * the result is empty (and therefore thin).
+ */
+export function truncateAtBlockBoundary(
+  markdown: string,
+  maxChars: number | undefined
+): { markdown: string; truncated: boolean } {
+  if (maxChars === undefined || markdown.length <= maxChars) {
+    return { markdown, truncated: false };
+  }
+
+  const kept: string[] = [];
+  let length = 0;
+  for (const block of tokenizeMarkdownBlocks(markdown)) {
+    const nextLength = kept.length === 0 ? block.length : length + 2 + block.length;
+    if (nextLength > maxChars) {
+      break;
+    }
+
+    kept.push(block);
+    length = nextLength;
+  }
+
+  return { markdown: kept.join('\n\n'), truncated: true };
+}
+
+function checkInteger(value: number, name: string, min: number, max: number): number {
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new WebFetchError('PARSE_ERROR', `${name} must be an integer between ${min} and ${max}`);
+  }
+
+  return value;
+}

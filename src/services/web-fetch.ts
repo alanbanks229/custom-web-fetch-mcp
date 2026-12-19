@@ -1,8 +1,9 @@
 import type { AppConfig } from '../config.js';
 import type { Logger } from '../utils/logger.js';
-import { convertToMarkdown, type ConversionOptions } from './converter.js';
-import { WebFetchError, toWebFetchError } from './errors.js';
-import { fetchUrl, type ContentKind, type FetchUrlOptions } from './fetcher.js';
+import type { ConversionOptions } from './converter.js';
+import { createDocumentService, type DocumentService } from './document.js';
+import { WebFetchError } from './errors.js';
+import type { ContentKind } from './fetcher.js';
 
 export interface WebFetchResult {
   readonly markdown: string;
@@ -41,6 +42,8 @@ export interface WebFetchPagination {
 export interface WebFetchServiceOptions {
   readonly allowPrivateHosts?: boolean;
   readonly fetchFn?: typeof fetch;
+  /** Use this document service instead of building one (`allowPrivateHosts` and `fetchFn` are then unused). */
+  readonly documentService?: DocumentService;
 }
 
 interface ResolvedWebFetchRequest extends ConversionOptions {
@@ -60,13 +63,12 @@ export function createWebFetchService(
   logger: Logger,
   options: WebFetchServiceOptions = {}
 ): WebFetchService {
-  const baseFetchOptions: Omit<FetchUrlOptions, 'timeoutMs'> = {
-    maxBytes: config.maxFetchBytes,
-    maxRedirects: config.maxRedirects,
-    userAgent: config.userAgent,
-    allowPrivateHosts: options.allowPrivateHosts,
-    fetchFn: options.fetchFn
-  };
+  const fetchDocument =
+    options.documentService ??
+    createDocumentService(config, logger, {
+      allowPrivateHosts: options.allowPrivateHosts,
+      fetchFn: options.fetchFn
+    });
 
   return async (requestInput: WebFetchRequest) => {
     const request = normalizeRequest(requestInput, config);
@@ -82,37 +84,35 @@ export function createWebFetchService(
       includeImages: request.includeImages
     });
 
-    const fetched = await fetchUrl(request.url, {
-      ...baseFetchOptions,
-      timeoutMs: request.timeoutMs
+    // The caller's conversion options only: no search-only flags, no Markdown limit.
+    const retrieved = await fetchDocument({
+      url: request.url,
+      timeoutMs: request.timeoutMs,
+      selector: request.selector,
+      extractMain: request.extractMain,
+      includeLinks: request.includeLinks,
+      includeImages: request.includeImages
     });
 
-    let converted;
-    try {
-      converted = convertToMarkdown(fetched, request);
-    } catch (error) {
-      throw toWebFetchError(error, 'PARSE_ERROR');
-    }
-
-    const chunked = paginateContent(converted.markdown, 'markdown', request.chunk, request.chunkSize);
+    const chunked = paginateContent(retrieved.markdown, 'markdown', request.chunk, request.chunkSize);
     const metadata: WebFetchMetadata = {
       url: request.url,
-      finalUrl: fetched.finalUrl,
-      statusCode: fetched.status,
-      contentType: fetched.contentType,
-      contentKind: fetched.kind,
-      title: converted.title,
-      fetchedAt: fetched.fetchedAt,
-      contentBytes: fetched.contentBytes,
-      markdownChars: converted.markdown.length,
-      estimatedTokens: estimateTokens(converted.markdown)
+      finalUrl: retrieved.finalUrl,
+      statusCode: retrieved.statusCode,
+      contentType: retrieved.contentType,
+      contentKind: retrieved.contentKind,
+      title: retrieved.title,
+      fetchedAt: retrieved.fetchedAt,
+      contentBytes: retrieved.contentBytes,
+      markdownChars: retrieved.markdown.length,
+      estimatedTokens: estimateTokens(retrieved.markdown)
     };
 
     logger.info('Fetched URL successfully', {
       url: request.url,
-      finalUrl: fetched.finalUrl,
-      status: fetched.status,
-      contentType: fetched.contentType,
+      finalUrl: retrieved.finalUrl,
+      status: retrieved.statusCode,
+      contentType: retrieved.contentType,
       totalChunks: chunked.pagination?.totalChunks ?? 1,
       returnedChunk: chunked.pagination?.chunk ?? 0
     });
@@ -257,7 +257,12 @@ function splitMarkdownIntoChunks(markdown: string, chunkSize: number): string[] 
   return chunks.length > 0 ? chunks : [''];
 }
 
-function tokenizeMarkdownBlocks(markdown: string): string[] {
+/**
+ * Splits Markdown into trimmed, non-empty blocks: paragraphs separated by blank lines, a new
+ * block at each ATX heading, and fenced code kept whole. Used by pagination here and by the
+ * document service's truncation.
+ */
+export function tokenizeMarkdownBlocks(markdown: string): string[] {
   const blocks: string[] = [];
   const lines = markdown.split('\n');
   const currentBlock: string[] = [];
