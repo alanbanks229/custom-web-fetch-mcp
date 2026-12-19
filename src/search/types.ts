@@ -57,6 +57,8 @@ export interface ProviderDiagnostics {
   readonly latencyMs: number;
   readonly timeRangeApplied: boolean; // false when freshness must be post-filtered
   readonly requestId?: string;
+  /** SearXNG only: served from the in-memory identical-query cache (no upstream request). */
+  readonly cached?: boolean;
 }
 
 export interface SearchProviderResponse {
@@ -100,6 +102,7 @@ export type SearchProviderErrorKind =
   | 'timeout'
   | 'json_disabled'
   | 'rate_limited'
+  | 'local_rate_limit' // our own SearXNG pacing cap (engine etiquette), not SearXNG's limiter
   | 'bad_request'
   | 'server_error'
   | 'invalid_response'
@@ -115,7 +118,9 @@ export class SearchProviderError extends Error {
   constructor(
     readonly kind: SearchProviderErrorKind,
     message: string,
-    readonly status?: number
+    readonly status?: number,
+    /** `local_rate_limit` only: when the local cap frees a slot. */
+    readonly retryAfterMs?: number
   ) {
     super(message);
     this.name = 'SearchProviderError';

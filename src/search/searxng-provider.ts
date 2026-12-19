@@ -20,7 +20,10 @@ import {
   PROVIDER_RETRY_BASE_MS,
   PROVIDER_SNIPPET_CHARS,
   PROVIDER_TITLE_CHARS,
-  READINESS_PROBE_TIMEOUT_MS
+  PacingRefusedError,
+  READINESS_PROBE_TIMEOUT_MS,
+  type Pacer,
+  type TtlCache
 } from './limits.js';
 import { checkOutboundQuery } from './privacy.js';
 import {
@@ -63,6 +66,16 @@ const resultSchema = z.looseObject({
   category: z.string().nullish()
 });
 
+// Wikipedia/Wikidata answer entity queries with an infobox, not a result. Its `id` is the article URL.
+const infoboxSchema = z.looseObject({
+  infobox: z.string(),
+  id: z.string().nullish(),
+  content: z.string().nullish(),
+  engines: z.array(z.string()).nullish(),
+  engine: z.string().nullish(),
+  urls: z.array(z.looseObject({ url: z.string().nullish() })).nullish()
+});
+
 const configSchema = z.looseObject({
   version: z.string().nullish(),
   engines: z.array(
@@ -84,6 +97,10 @@ export interface SearxngProviderOptions {
   readonly outboundSecrets?: readonly string[];
   /** Test seam for retry jitter. */
   readonly random?: () => number;
+  /** Spacing/cap for /search requests (engine etiquette). Production passes the process-wide pacer. */
+  readonly pacer?: Pacer;
+  /** Identical-query cache (in memory only). Production passes one per provider. */
+  readonly cache?: TtlCache<SearchProviderResponse>;
 }
 
 export function createSearxngProvider(options: SearxngProviderOptions): SearchProvider {
@@ -184,6 +201,24 @@ export function createSearxngProvider(options: SearxngProviderOptions): SearchPr
       form.set('time_range', request.freshness);
     }
 
+    if (options.pacer) {
+      try {
+        await options.pacer.acquire(signal, deadline);
+      } catch (error) {
+        if (error instanceof PacingRefusedError) {
+          return error.reason === 'window_full'
+            ? {
+                ok: false,
+                error: new SearchProviderError('local_rate_limit', 'Local SearXNG request cap reached', undefined, error.retryAfterMs),
+                retryable: false
+              }
+            : { ok: false, error: new SearchProviderError('timeout', 'SearXNG request could not be paced within the deadline'), retryable: false };
+        }
+
+        throw error; // caller abort
+      }
+    }
+
     const timeoutMs = Math.max(1, Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now()));
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
     let response: Response;
@@ -259,6 +294,16 @@ export function createSearxngProvider(options: SearxngProviderOptions): SearchPr
 
     const started = now();
     const timeRange = timeRangeDecision(request);
+    const key = JSON.stringify([request.query.trim(), request.category, request.language ?? '', request.freshness ?? '', timeRange]);
+    const hit = options.cache?.get(key);
+    if (hit) {
+      const cachedResponse = hit.value;
+      return {
+        candidates: cachedResponse.candidates.map((candidate) => ({ ...candidate, queryIndex: request.queryIndex })),
+        diagnostics: { ...cachedResponse.diagnostics, latencyMs: 0, cached: true }
+      };
+    }
+
     let result = await attempt(request, timeRange, signal, deadline);
 
     if (!result.ok && result.retryable) {
@@ -278,7 +323,13 @@ export function createSearxngProvider(options: SearxngProviderOptions): SearchPr
       throw result.error;
     }
 
-    return parseResults(result.body, request, timeRange, now(), started, described?.info.version);
+    const parsed = parseResults(result.body, request, timeRange, now(), started, described?.info.version);
+    // Only answers with results are cached, so an engine outage never pins an empty answer.
+    if (options.cache && parsed.candidates.length > 0) {
+      options.cache.set(key, parsed);
+    }
+
+    return parsed;
   }
 
   async function probe(signal: AbortSignal): Promise<ProbeResult> {
@@ -380,6 +431,49 @@ function parseResults(
       provider: 'searxng',
       retrievedAt
     });
+  }
+
+  // Infoboxes (Wikipedia/Wikidata) become ordinary candidates when they carry an http(s) article URL
+  // that no result already has; they rank like any other candidate afterwards.
+  const infoboxesRaw = (body as { infoboxes?: unknown }).infoboxes;
+  if (Array.isArray(infoboxesRaw)) {
+    const seen = new Set(candidates.map((candidate) => candidate.url));
+    for (const item of infoboxesRaw) {
+      if (candidates.length >= MAX_RESULTS) {
+        break;
+      }
+
+      const parsed = infoboxSchema.safeParse(item);
+      if (!parsed.success) {
+        continue;
+      }
+
+      const box = parsed.data;
+      const url = [box.id, ...(box.urls ?? []).map((link) => link.url)].find(
+        (value): value is string => typeof value === 'string' && /^https?:\/\//i.test(value)
+      );
+      if (!url || seen.has(url)) {
+        continue;
+      }
+
+      seen.add(url);
+      const engines = (box.engines && box.engines.length > 0 ? box.engines : box.engine ? [box.engine] : []).slice(0, 20);
+      for (const engine of engines) {
+        responded.add(engine);
+      }
+
+      candidates.push({
+        url,
+        title: cut(box.infobox, MAX_TITLE),
+        snippet: cut(box.content ?? '', MAX_SNIPPET),
+        engines,
+        positions: [1],
+        category: request.category,
+        queryIndex: request.queryIndex,
+        provider: 'searxng',
+        retrievedAt
+      });
+    }
   }
 
   const unresponsiveRaw = (body as { unresponsive_engines?: unknown }).unresponsive_engines;

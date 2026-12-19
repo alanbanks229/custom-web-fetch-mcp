@@ -1,19 +1,28 @@
-# SearXNG settings for the optional web_search backend. Contains no secret:
-# SEARXNG_SECRET comes from deploy/searxng/.env (git-ignored, created by search:setup).
+# SearXNG settings for the optional web_search backend. Contains no secret and no
+# personal data: SEARXNG_SECRET and SEARXNG_CONTACT_URL come from deploy/searxng/.env
+# (git-ignored; see deploy/searxng/.env.example).
 # Metered providers (Brave, Exa, Tavily) are NOT configured here on purpose: they are
 # called directly by the MCP server through its usage ledger. Never add `braveapi` or
 # any other keyed engine here, because requests through SearXNG would bypass that ledger.
-# See docs/web-search/03-searxng-deployment.md and 10-metered-providers.md.
+#
+# Engine policy (owner decision 2026-12-19, docs/web-search/03-searxng-deployment.md,
+# "Engine terms and rate limits"): an engine is enabled by default only when its provider's
+# terms permit automated access AND it measured reliable from this machine. Engines whose
+# terms or robots.txt forbid automated querying (Google, Google CSE, Bing, Yahoo, Yandex,
+# Brave/Brave News) are not loaded at all, so nothing here ever queries them.
+# No CAPTCHA solvers, proof-of-work solvers, proxies or impersonation settings are configured.
 use_default_settings:
   engines:
     keep_only:
-      - duckduckgo     # general; HTML scraping, best-effort only
-      - google cse     # reserve, disabled below (unofficial stopgap; not a foundation)
-      - brave          # parent of brave.news; kept only so the child loads
-      - brave.news
-      - yahoo          # reserve, disabled below
-      - yandex         # reserve, disabled below
-      - mwmbl          # reserve, disabled below
+      # general — official/public APIs (permitted with conditions)
+      - mwmbl          # api.mwmbl.org v1: no key, no account, cannot incur charges
+      - wikipedia      # Wikimedia REST API; needs SEARXNG_CONTACT_URL (UA policy)
+      - wikidata       # Wikidata Query Service; same UA requirement
+      # general — HTML, operator terms allow robots.txt-respecting automated access at low volume
+      - fynd
+      # general — reserve, OFF: terms unclear (leaning no) and CAPTCHA on every request here
+      - duckduckgo
+      # it / science — official APIs (unchanged)
       - github
       - stackoverflow
       - mdn
@@ -25,11 +34,11 @@ use_default_settings:
       - crossref
       - openalex
       - pubmed
-      - wikipedia
-      - wikidata
 
 general:
   instance_name: "web-fetch-mcp search"
+  # contact_url is supplied by SEARXNG_CONTACT_URL (deploy/searxng/.env). It is sent only to
+  # Wikimedia (wikipedia, wikidata), which require a contact in the User-Agent.
 
 server:
   limiter: false
@@ -43,17 +52,22 @@ search:
     - json
   autocomplete: ""
   safe_search: 0
+  # "all" makes DuckDuckGo answer with a CAPTCHA every time (upstream #6779) and gives no
+  # language to Wikipedia; English matches this server's users.
+  default_lang: "en"
+
+outgoing:
+  # Application identification for API engines that send SearXNG's own User-Agent (e.g. mwmbl).
+  # Without a suffix SearXNG would append contact_url instead, leaking the Wikimedia contact
+  # to every such engine.
+  useragent_suffix: "CustomWebFetchMCP/1.0"
 
 engines:
-  - name: google cse
-    disabled: true
-  - name: brave
-    disabled: true
-  - name: yahoo
-    disabled: true
-  - name: yandex
-    disabled: true
   - name: mwmbl
+    disabled: false
+  - name: fynd
+    disabled: false
+  - name: duckduckgo
     disabled: true
   - name: hackernews
     disabled: false

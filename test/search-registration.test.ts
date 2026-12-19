@@ -46,7 +46,8 @@ test('registration: full lifecycle without a restart (not ready → ready → ba
   const mock = await startMockSearxng();
   const clock = fakeClock();
   const config = searchTestConfig({ SEARXNG_BASE_URL: mock.baseUrl.origin });
-  const search = createSearchServices(config, silentLogger, { now: clock.now });
+  // The identical-query cache is off: this test repeats one query across backend outages on purpose.
+  const search = createSearchServices(config, silentLogger, { now: clock.now, searxngCache: null });
   const app = await startSearchApp(config, search);
   try {
     // Backend down from the start.

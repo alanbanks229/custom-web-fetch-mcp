@@ -275,6 +275,136 @@ export function createDeadline(ms: number, parentSignal?: AbortSignal, now: () =
   };
 }
 
+// ── SearXNG outbound pacing and query cache ───────────────────────────────────────────────────
+//
+// Every SearXNG /search request fans out to every enabled engine at once, so the pacing of our
+// requests to SearXNG is the pacing each upstream engine sees. The values follow the strictest
+// documented limit among the default-enabled engines (docs/web-search/03-searxng-deployment.md,
+// "Engine terms and rate limits"); unmetered engines are not assumed to be unlimited.
+
+/** Minimum spacing between SearXNG /search requests, process-wide. */
+export const SEARXNG_MIN_INTERVAL_MS = 1_000;
+/** At most this many SearXNG /search requests per window, process-wide (then refused locally). */
+export const SEARXNG_WINDOW_MAX = 300;
+export const SEARXNG_WINDOW_MS = 60 * 60 * 1000;
+/** Identical-query cache: in memory only, never written to disk. */
+export const SEARXNG_CACHE_TTL_MS = 10 * 60 * 1000;
+export const SEARXNG_CACHE_MAX_ENTRIES = 256;
+
+export class PacingRefusedError extends Error {
+  constructor(
+    readonly reason: 'window_full' | 'deadline',
+    readonly retryAfterMs: number
+  ) {
+    super(reason === 'window_full' ? 'Local SearXNG request cap reached' : 'Pacing wait would pass the deadline');
+    this.name = 'PacingRefusedError';
+  }
+}
+
+export interface PacerOptions {
+  readonly minIntervalMs: number;
+  readonly windowMax: number;
+  readonly windowMs: number;
+  readonly now?: () => number;
+}
+
+/**
+ * FIFO spacing gate: each `acquire` reserves the next free slot at least `minIntervalMs` after the
+ * previous one and waits for it. A slot that would start after `deadline` is not reserved
+ * (`PacingRefusedError('deadline')`), and when `windowMax` slots were already granted in the last
+ * `windowMs` it refuses at once (`'window_full'`) rather than queueing for minutes. An abort while
+ * waiting rejects with the signal's reason; the reserved slot is simply left unused (spacing only
+ * ever errs on the slow side). Timers and listeners are always cleaned up.
+ */
+export class Pacer {
+  private nextSlot = 0;
+  private readonly granted: number[] = [];
+  private readonly now: () => number;
+
+  constructor(private readonly options: PacerOptions) {
+    this.now = options.now ?? Date.now;
+  }
+
+  async acquire(signal: AbortSignal, deadline: number): Promise<void> {
+    if (signal.aborted) throw signal.reason;
+    const now = this.now();
+    while (this.granted.length > 0 && this.granted[0]! <= now - this.options.windowMs) this.granted.shift();
+    if (this.options.windowMax > 0 && this.granted.length >= this.options.windowMax) {
+      throw new PacingRefusedError('window_full', this.granted[0]! + this.options.windowMs - now);
+    }
+
+    const slot = Math.max(now, this.nextSlot);
+    if (slot >= deadline) {
+      throw new PacingRefusedError('deadline', slot - now);
+    }
+
+    this.nextSlot = slot + this.options.minIntervalMs;
+    this.granted.push(slot);
+    const waitMs = slot - now;
+    if (waitMs <= 0) return;
+
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(signal.reason);
+      };
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, waitMs);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+}
+
+/** The one process-wide SearXNG pacer used by the production search service. */
+export const SEARXNG_PACER = new Pacer({
+  minIntervalMs: SEARXNG_MIN_INTERVAL_MS,
+  windowMax: SEARXNG_WINDOW_MAX,
+  windowMs: SEARXNG_WINDOW_MS
+});
+
+/** Small TTL + LRU map, in memory only. */
+export class TtlCache<V> {
+  private readonly entries = new Map<string, { at: number; value: V }>();
+  private readonly now: () => number;
+
+  constructor(
+    private readonly ttlMs: number,
+    private readonly maxEntries: number,
+    now?: () => number
+  ) {
+    this.now = now ?? Date.now;
+  }
+
+  get(key: string): { value: V; ageMs: number } | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) return undefined;
+    const ageMs = this.now() - entry.at;
+    if (ageMs >= this.ttlMs || ageMs < 0) {
+      this.entries.delete(key);
+      return undefined;
+    }
+
+    this.entries.delete(key); // refresh LRU position
+    this.entries.set(key, entry);
+    return { value: entry.value, ageMs };
+  }
+
+  set(key: string, value: V): void {
+    this.entries.delete(key);
+    this.entries.set(key, { at: this.now(), value });
+    while (this.entries.size > this.maxEntries) {
+      const oldest = this.entries.keys().next().value as string;
+      this.entries.delete(oldest);
+    }
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+}
+
 // ── The bundle ────────────────────────────────────────────────────────────────────────────────
 
 export interface SearchLimits {

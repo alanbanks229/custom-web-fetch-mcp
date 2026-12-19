@@ -27,6 +27,11 @@ import {
   RERANK_STAGE_TIMEOUT_MS,
   resolveModeProfiles,
   SEARCH_SLOT_WAIT_MS,
+  SEARXNG_CACHE_MAX_ENTRIES,
+  SEARXNG_CACHE_TTL_MS,
+  SEARXNG_PACER,
+  TtlCache,
+  type Pacer,
   type Deadline,
   type ModeProfile,
   type ModeProfileOverride,
@@ -50,6 +55,7 @@ import {
   type SearchCandidate,
   type SearchCategory,
   type SearchProvider,
+  type SearchProviderResponse,
   type SearchRequest
 } from './types.js';
 
@@ -815,6 +821,15 @@ export function searxngFailureToToolError(error: SearchProviderError, readiness:
         false,
         { kind: 'rate_limited' }
       );
+    case 'local_rate_limit': {
+      const retryAfterSeconds = String(Math.max(1, Math.ceil((error.retryAfterMs ?? 1_000) / 1_000)));
+      return new SearchToolError(
+        'SEARCH_RATE_LIMITED',
+        `This server's hourly cap on free search-engine requests is reached; retry in ${retryAfterSeconds} s.`,
+        true,
+        { scope: 'engines', retryAfterSeconds }
+      );
+    }
     case 'bad_request':
       return new SearchToolError('SEARCH_PROVIDER_ERROR', 'Search backend rejected the request as invalid.', false, { kind: 'bad_request' });
     case 'server_error':
@@ -988,6 +1003,10 @@ export interface SearchServiceOverrides {
   readonly modeProfile?: ModeProfileOverride;
   /** Test seam only: the document service used for page reading (e.g. with fixture fetch/lookup seams). */
   readonly documentService?: DocumentService;
+  /** SearXNG pacing; defaults to the process-wide `SEARXNG_PACER`. `null` disables (tests only). */
+  readonly searxngPacer?: Pacer | null;
+  /** SearXNG identical-query cache; defaults to a fresh in-memory cache. `null` disables (tests only). */
+  readonly searxngCache?: TtlCache<SearchProviderResponse> | null;
 }
 
 export function createSearchServices(config: AppConfig, logger: Logger, overrides: SearchServiceOverrides = {}): SearchServices {
@@ -1004,7 +1023,11 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
       userAgent: `web-fetch-mcp/${config.serverVersion}`,
       fetchFn: overrides.fetchFn,
       now: overrides.now,
-      outboundSecrets
+      outboundSecrets,
+      ...(overrides.searxngPacer === null ? {} : { pacer: overrides.searxngPacer ?? SEARXNG_PACER }),
+      ...(overrides.searxngCache === null
+        ? {}
+        : { cache: overrides.searxngCache ?? new TtlCache<SearchProviderResponse>(SEARXNG_CACHE_TTL_MS, SEARXNG_CACHE_MAX_ENTRIES, overrides.now) })
     });
   const readiness = createReadiness({ provider, logger, now: overrides.now });
   const limits = overrides.limits ?? createSearchLimits({ rateLimitWindowMs: config.rateLimitWindowMs, rateLimitMax: search.rateLimitMax });

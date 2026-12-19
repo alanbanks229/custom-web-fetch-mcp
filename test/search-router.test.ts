@@ -76,6 +76,7 @@ async function routedApp(
   const { lines, logger } = recordingLogger();
   const services = createSearchServices(config, logger, {
     now: clock.now,
+    searxngCache: null, // routing tests repeat queries across outages; the cache is tested on its own
     ledger,
     meterBaseUrls: { brave: api.baseUrl, exa: api.baseUrl, tavily: api.baseUrl },
     meterFetchFn: (input, init) => {

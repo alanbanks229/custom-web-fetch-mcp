@@ -103,6 +103,11 @@ cmd_setup() {
   say "Done. To let the MCP server use it, add to the repository-root .env:"
   say "  WEB_SEARCH_ENABLED=true"
   say "  SEARXNG_BASE_URL=$BASE_URL"
+  if ! grep -q '^SEARXNG_CONTACT_URL=' "$SECRET_ENV"; then
+    say "Optional: Wikipedia and Wikidata load only with a contact in their User-Agent (Wikimedia policy)."
+    say "  Add a reachable contact to deploy/searxng/.env (see deploy/searxng/.env.example), e.g."
+    say "  SEARXNG_CONTACT_URL=YourApp/1.0 (you@example.org)"
+  fi
   say "Then: npm run search:up"
 }
 
@@ -193,7 +198,8 @@ let s = ""; process.stdin.on("data", d => s += d).on("end", async () => {
       const body = new URLSearchParams({ q: queries[category], format: "json", engines: engine.name, locale: "en" });
       const res = await fetch(base + "/search", { method: "POST", body, headers: { Accept: "application/json" }, signal: AbortSignal.timeout(20000) });
       const data = await res.json();
-      count = String((data.results || []).length);
+      const boxes = (data.infoboxes || []).filter(b => (b.engines || [b.engine]).includes(engine)).length;
+      count = String((data.results || []).length) + (boxes ? " +" + boxes + " infobox" : "");
       const un = (data.unresponsive_engines || []).find(u => u[0] === engine.name);
       if (un) reason = String(un[1]);
     } catch (error) { reason = "request failed: " + (error && error.name || "error"); }
