@@ -38,16 +38,18 @@ export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Prom
   const fetchFn =
     options.fetchFn ?? createGuardedFetch({ allowPrivateHosts: options.allowPrivateHosts, lookup: options.lookup });
   let currentUrl = parseRequestedUrl(urlValue);
-  await assertSafeUrl(currentUrl, options.allowPrivateHosts, options.lookup);
-
+  // Starts before the first safety check: `timeoutMs` covers its DNS lookup too.
   const deadline = Date.now() + options.timeoutMs;
+  const bound: SafetyCheckBound = { signal: options.signal, deadline };
+  await assertSafeUrl(currentUrl, options.allowPrivateHosts, options.lookup, bound);
+
   let redirectCount = 0;
 
   while (true) {
     throwIfCallerAborted(options.signal);
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) {
-      throw new Error('Request timed out while fetching URL');
+      throw timeoutError();
     }
 
     const controller = new AbortController();
@@ -85,7 +87,7 @@ export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Prom
         }
 
         currentUrl = toRedirectUrl(location, currentUrl);
-        await assertSafeUrl(currentUrl, options.allowPrivateHosts, options.lookup);
+        await assertSafeUrl(currentUrl, options.allowPrivateHosts, options.lookup, bound);
         redirectCount += 1;
         continue;
       }
@@ -132,7 +134,7 @@ export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Prom
       }
 
       if (isAbortError(error)) {
-        throw new WebFetchError('TIMEOUT', 'Request timed out while fetching URL');
+        throw timeoutError();
       }
 
       if (isWebFetchError(error)) {
@@ -177,13 +179,28 @@ export function parseRequestedUrl(urlValue: string): URL {
   }
 }
 
+/** Limits on how long the pre-request safety check (a DNS lookup) may take. */
+export interface SafetyCheckBound {
+  /** When it aborts, the check stops waiting and throws `ABORTED`. */
+  readonly signal?: AbortSignal;
+  /** Epoch milliseconds; once passed, the check stops waiting and throws `TIMEOUT`. */
+  readonly deadline?: number;
+}
+
+/**
+ * Pre-request check. With a `bound`, it stops waiting at the deadline or when the signal
+ * aborts. `dns.lookup` cannot be cancelled, so a lookup that loses the race is left to
+ * finish on its own and its result is ignored: callers only send the request after this
+ * resolves, so a lookup that answers late can never start one.
+ */
 export async function assertSafeUrl(
   url: URL,
   allowPrivateHosts: boolean | undefined,
-  lookup?: LookupFunction
+  lookup?: LookupFunction,
+  bound: SafetyCheckBound = {}
 ): Promise<void> {
   try {
-    await assertUrlIsSafe(url, { allowPrivateHosts, lookup });
+    await withinBound(() => assertUrlIsSafe(url, { allowPrivateHosts, lookup }), bound);
   } catch (error) {
     if (error instanceof UnsafeUrlError) {
       throw new WebFetchError('UNSAFE_URL', error.message, { cause: error });
@@ -214,7 +231,55 @@ export function toRedirectUrl(location: string, currentUrl: URL): URL {
 
 function throwIfCallerAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) {
-    throw new WebFetchError('ABORTED', 'Request was cancelled');
+    throw abortedError();
+  }
+}
+
+function abortedError(): WebFetchError {
+  return new WebFetchError('ABORTED', 'Request was cancelled');
+}
+
+function timeoutError(): WebFetchError {
+  return new WebFetchError('TIMEOUT', 'Request timed out while fetching URL');
+}
+
+/**
+ * Runs `work` unless the bound is already spent, then waits for it no longer than the bound
+ * allows. The timer and the abort listener are removed however it ends; a late result or
+ * rejection of `work` is absorbed.
+ */
+async function withinBound<T>(work: () => Promise<T>, { signal, deadline }: SafetyCheckBound): Promise<T> {
+  if (!signal && deadline === undefined) {
+    return work();
+  }
+
+  // Checked before starting, so a cancelled or expired request does not even begin a lookup.
+  throwIfCallerAborted(signal);
+  if (deadline !== undefined && deadline - Date.now() <= 0) {
+    throw timeoutError();
+  }
+
+  const pending = work();
+  let timer: NodeJS.Timeout | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      if (deadline !== undefined) {
+        timer = setTimeout(() => reject(timeoutError()), Math.max(0, deadline - Date.now()));
+      }
+
+      if (signal) {
+        onAbort = () => reject(abortedError());
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      pending.then(resolve, reject);
+    });
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) {
+      signal?.removeEventListener('abort', onAbort);
+    }
   }
 }
 

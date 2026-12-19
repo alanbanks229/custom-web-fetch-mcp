@@ -146,7 +146,9 @@ export function createDownloadService(
     });
 
     try {
-      await assertSafeUrl(requestedUrl, options.allowPrivateHosts, options.lookup);
+      // The watchdog bounds each safety check's DNS lookup too; when it fires, the
+      // catch below reports TIMEOUT.
+      await assertSafeUrl(requestedUrl, options.allowPrivateHosts, options.lookup, { signal: controller.signal });
 
       let currentUrl = requestedUrl;
       let redirectCount = 0;
@@ -189,7 +191,7 @@ export function createDownloadService(
         }
 
         currentUrl = toRedirectUrl(location, currentUrl);
-        await assertSafeUrl(currentUrl, options.allowPrivateHosts, options.lookup);
+        await assertSafeUrl(currentUrl, options.allowPrivateHosts, options.lookup, { signal: controller.signal });
         redirectCount += 1;
       }
 

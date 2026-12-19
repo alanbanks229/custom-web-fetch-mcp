@@ -6,6 +6,8 @@ import { Agent, buildConnector, fetch as undiciFetch } from 'undici';
 import { isPublicIp, type LookupFunction } from './validators.js';
 
 export const UNSAFE_ADDRESS_CODE = 'EUNSAFEADDRESS';
+/** Error code of a connect-time lookup refused because every caller had already gone. */
+export const ABANDONED_CONNECT_CODE = 'ECONNABANDONED';
 
 export interface GuardedFetchOptions {
   /** Tests only: skips the address guard. Never read from the environment or tool input. */
@@ -48,11 +50,71 @@ export function createGuardedFetch(options: GuardedFetchOptions = {}): typeof fe
   }
 
   if (options.lookup) {
-    return bindFetch(createGuardedAgent(options.lookup));
+    return createGuardedBinding(options.lookup);
   }
 
-  sharedGuardedFetch ??= bindFetch(createGuardedAgent(dns.lookup));
+  sharedGuardedFetch ??= createGuardedBinding(dns.lookup);
   return sharedGuardedFetch;
+}
+
+/**
+ * The fetch calls still in flight on one guarded agent, counted by hostname.
+ *
+ * undici opens connections for a pool, not for a request, so aborting a request does not
+ * stop a connection it set off: when the request's signal aborts while the connect-time
+ * lookup is pending, the socket would still connect once the lookup answers. The guarded
+ * lookup asks this registry first and refuses a connection no caller is waiting for. This
+ * only ever adds a refusal; the address checks are unchanged.
+ */
+class ConnectDemand {
+  private readonly byHostname = new Map<string, number>();
+  /** Calls that may follow redirects, and so connect to names other than their own. */
+  private anyHostname = 0;
+
+  /** Registers a call until the returned release (idempotent) runs. */
+  acquire(input: Parameters<typeof undiciFetch>[0], init: Parameters<typeof undiciFetch>[1]): () => void {
+    const hostname = requestHostname(input);
+    const redirect = init?.redirect ?? (typeof input === 'object' && 'redirect' in input ? input.redirect : 'follow');
+    const key = hostname === undefined || redirect === 'follow' ? undefined : hostname;
+    if (key === undefined) {
+      this.anyHostname += 1;
+    } else {
+      this.byHostname.set(key, (this.byHostname.get(key) ?? 0) + 1);
+    }
+
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+
+      released = true;
+      if (key === undefined) {
+        this.anyHostname -= 1;
+        return;
+      }
+
+      const remaining = (this.byHostname.get(key) ?? 1) - 1;
+      if (remaining > 0) {
+        this.byHostname.set(key, remaining);
+      } else {
+        this.byHostname.delete(key);
+      }
+    };
+  }
+
+  isWanted(hostname: string): boolean {
+    return this.anyHostname > 0 || this.byHostname.has(hostname.toLowerCase());
+  }
+}
+
+function requestHostname(input: Parameters<typeof undiciFetch>[0]): string | undefined {
+  try {
+    const href = typeof input === 'object' && 'url' in input ? input.url : String(input);
+    return new URL(href).hostname.toLowerCase();
+  } catch {
+    return undefined;
+  }
 }
 
 /** True when `error` (or anything in its cause chain) is a connect-time address refusal. */
@@ -79,7 +141,11 @@ export function isUnsafeAddressError(error: unknown): boolean {
   return false;
 }
 
-export function createGuardedLookup(lookup: LookupFunction): LookupFunction {
+/**
+ * Wraps `lookup` so that every address it answers with must be public. With `isWanted`,
+ * an answer for a name no caller is still waiting for is refused before any socket connects.
+ */
+export function createGuardedLookup(lookup: LookupFunction, isWanted?: (hostname: string) => boolean): LookupFunction {
   const guarded = (
     hostname: string,
     lookupOptions: unknown,
@@ -98,6 +164,15 @@ export function createGuardedLookup(lookup: LookupFunction): LookupFunction {
       (error, address, family) => {
         if (error) {
           callback(error);
+          return;
+        }
+
+        if (isWanted && !isWanted(hostname)) {
+          callback(
+            Object.assign(new Error(`Connection to ${hostname} abandoned: no request is waiting for it`), {
+              code: ABANDONED_CONNECT_CODE
+            })
+          );
           return;
         }
 
@@ -122,8 +197,13 @@ export function createGuardedLookup(lookup: LookupFunction): LookupFunction {
   return guarded as unknown as LookupFunction;
 }
 
-function createGuardedAgent(lookup: LookupFunction): Agent {
-  const connect = buildConnector({ lookup: createGuardedLookup(lookup) } as buildConnector.BuildOptions);
+function createGuardedBinding(lookup: LookupFunction): typeof fetch {
+  const demand = new ConnectDemand();
+  return bindFetch(createGuardedAgent(createGuardedLookup(lookup, (hostname) => demand.isWanted(hostname))), demand);
+}
+
+function createGuardedAgent(guardedLookup: LookupFunction): Agent {
+  const connect = buildConnector({ lookup: guardedLookup } as buildConnector.BuildOptions);
 
   return new Agent({
     connect: (connectOptions, callback) => {
@@ -146,9 +226,17 @@ function createGuardedAgent(lookup: LookupFunction): Agent {
   });
 }
 
-function bindFetch(dispatcher: Agent): typeof fetch {
-  const guardedFetch = (input: Parameters<typeof undiciFetch>[0], init?: Parameters<typeof undiciFetch>[1]) =>
-    undiciFetch(input, { ...init, dispatcher });
+function bindFetch(dispatcher: Agent, demand?: ConnectDemand): typeof fetch {
+  const guardedFetch = async (input: Parameters<typeof undiciFetch>[0], init?: Parameters<typeof undiciFetch>[1]) => {
+    // fetch settles as soon as its signal aborts, so the release runs before a pending
+    // connect-time lookup for this call can answer.
+    const release = demand?.acquire(input, init);
+    try {
+      return await undiciFetch(input, { ...init, dispatcher });
+    } finally {
+      release?.();
+    }
+  };
 
   // undici's Response is a standard web Response; the cast is at this boundary only.
   return guardedFetch as unknown as typeof fetch;
