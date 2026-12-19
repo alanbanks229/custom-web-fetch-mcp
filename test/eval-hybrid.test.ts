@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import dns from 'node:dns';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,7 +20,9 @@ import {
   prepareHybrid,
   runHybrid,
   selectHybridTasks,
-  sharedDocuments,
+  settledDocuments,
+  earlierHybridOutputs,
+  hybridLedgerRows,
   type ArmRecord,
   type HybridArm,
   type HybridDeps,
@@ -33,6 +35,7 @@ import { RefusalError } from '../eval/snapshot.js';
 import type { DocumentService, RetrievedDocument } from '../src/services/document.js';
 import { loadSearchConfig, type EnabledSearchConfig } from '../src/search/config.js';
 import { openEngineUsageStore } from '../src/search/engine-usage.js';
+import type { RetrievalResult } from '../src/search/retrieval.js';
 import { initLedger, openLedger, type UsageLedger } from '../src/search/ledger.js';
 import { createMeter, type Meter } from '../src/search/meter.js';
 import { loadPricing, type Pricing } from '../src/search/pricing.js';
@@ -156,10 +159,12 @@ function page(url: string, markdown: string): RetrievedDocument {
 }
 
 /** Pages for every URL: SearXNG pages carry the answer; Exa pages carry the page marker. */
-function fakeDocuments(): { service: DocumentService; calls: Map<string, number> } {
+function fakeDocuments(delay: (url: string) => number = () => 0): { service: DocumentService; calls: Map<string, number> } {
   const calls = new Map<string, number>();
   const service: DocumentService = async (request) => {
     calls.set(request.url, (calls.get(request.url) ?? 0) + 1);
+    const ms = delay(request.url);
+    if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
     if (request.url.includes(EXA_HOST)) {
       return page(request.url, `# Exa page\n\n${paragraph('EXAPAGEMARKER', 3)}\n\nThe widget default timeout is 30 seconds according to EXAPAGEMARKER.`);
     }
@@ -241,11 +246,13 @@ interface Harness {
   run(tasks: readonly EvalTask[]): ReturnType<typeof runHybrid>;
 }
 
-function harness(options: { reply?: (call: number) => ExaReply; dailyFraction?: number; searxng?: SearchProvider; budgetTest?: boolean } = {}): Harness {
+function harness(
+  options: { reply?: (call: number) => ExaReply; dailyFraction?: number; searxng?: SearchProvider; budgetTest?: boolean; deadlineMs?: number; delay?: (url: string) => number } = {}
+): Harness {
   const dirs = tempDirs();
   const ledger = attestedLedger(dirs.ledgerPath);
   const { meter, urls } = exaMeter(ledger, options.reply ?? ((call) => exaOk(`t${call}`)), options.dailyFraction);
-  const docs = fakeDocuments();
+  const docs = fakeDocuments(options.delay);
   const logs: string[] = [];
   const sleeps: number[] = [];
   const observed: Harness['observed'] = [];
@@ -255,7 +262,7 @@ function harness(options: { reply?: (call: number) => ExaReply; dailyFraction?: 
     ledger,
     pricing: pricing(),
     documentService: docs.service,
-    search: enabledSearch(),
+    search: options.deadlineMs ? { ...enabledSearch(), deadlineMs: options.deadlineMs } : enabledSearch(),
     documents: { requestTimeoutMs: 30_000, maxFetchBytes: 10 * 1024 * 1024 },
     logger: silentLogger,
     engines: { version: 'test', engines: [] },
@@ -392,11 +399,31 @@ test('--check runs every refusal check, contacts nothing and writes nothing', as
     assert.equal(existsSync(dirs.engineUsagePath), false, 'the engine usage store is not created by --check');
     assert.deepEqual(ledgerActivity(dirs.ledgerPath, 0, Number.MAX_SAFE_INTEGER), before);
 
-    // An existing engine store is opened and checked, still without contacting anything.
+    // An existing engine store is checked read-only: not a byte, timestamp or sidecar file changes.
     openEngineUsageStore({ dbPath: dirs.engineUsagePath }).close();
+    const stateDir = path.dirname(dirs.engineUsagePath);
+    const engineFiles = () => readdirSync(stateDir).filter((name) => name.startsWith(path.basename(dirs.engineUsagePath))).sort();
+    const listing = engineFiles();
+    const bytes = readFileSync(dirs.engineUsagePath);
+    const mtime = statSync(dirs.engineUsagePath).mtimeMs;
     const again = await withoutNetwork(() => hybridMain(['--check'], env, options));
-    assert.equal(again.value, 0);
+    assert.equal(again.value, 0, logs.join('\n'));
     assert.deepEqual(again.attempts, []);
+    assert.match(logs.join('\n'), /Engine usage store: present, checked read-only/);
+    assert.deepEqual(engineFiles(), listing, 'no -wal or -shm file appears');
+    assert.deepEqual(listing, [path.basename(dirs.engineUsagePath)]);
+    assert.ok(readFileSync(dirs.engineUsagePath).equals(bytes));
+    assert.equal(statSync(dirs.engineUsagePath).mtimeMs, mtime);
+
+    // A store with another schema version is refused by --check as it would be by --run.
+    const other = openEngineUsageStore({ dbPath: dirs.engineUsagePath });
+    other.close();
+    const { DatabaseSync } = await import('node:sqlite');
+    const raw = new DatabaseSync(dirs.engineUsagePath);
+    raw.exec("UPDATE meta SET value = '99' WHERE key = 'schema_version'");
+    raw.close();
+    assert.equal(await hybridMain(['--check'], env, options), 2);
+    assert.match(logs.at(-1) ?? '', /engine usage store is not usable \(unknown engine usage store schema version\)/);
   } finally {
     dirs.cleanup();
   }
@@ -423,6 +450,56 @@ test('--check refuses when the ledger already has Exa usage today or Exa is not 
     assert.match(logs.at(-1) ?? '', /ledger is not usable \(ledger_missing/);
   } finally {
     dirs.cleanup();
+  }
+});
+
+test('one G4-H run in all: outputs of a run on an earlier day, or its ledger rows, refuse a new run', async () => {
+  const dirs = tempDirs();
+  try {
+    const opts = { now: () => NOW, dailyFraction: 0.05, privateDir: dirs.privateDir, snapshotsDir: dirs.snapshotsDir };
+    assert.ok(prepareHybrid(['--run'], exaEnv(), opts));
+    for (const [dir, name] of [
+      [dirs.privateDir, '2026-12-18-hybrid.json'],
+      [dirs.privateDir, '2026-12-18-review-sheet.md'],
+      [dirs.snapshotsDir, '2026-12-18-hybrid-s']
+    ] as const) {
+      mkdirSync(dir, { recursive: true });
+      const target = path.join(dir, name);
+      if (name.endsWith('-s')) mkdirSync(target);
+      else writeFileSync(target, '{}');
+      assert.deepEqual(earlierHybridOutputs(dirs.privateDir, dirs.snapshotsDir), [target]);
+      assert.throws(() => prepareHybrid(['--run'], exaEnv(), opts), /an earlier hybrid run already exists[\s\S]*one capped run/);
+      assert.throws(() => prepareHybrid(['--check'], exaEnv(), opts), /an earlier hybrid run already exists/);
+      rmSync(target, { recursive: true });
+    }
+    // Ordinary snapshots and reports do not count.
+    mkdirSync(path.join(dirs.snapshotsDir, '2026-12-19'), { recursive: true });
+    assert.deepEqual(earlierHybridOutputs(dirs.privateDir, dirs.snapshotsDir), []);
+  } finally {
+    dirs.cleanup();
+  }
+
+  // Ledger rows of an earlier run (outputs deleted, a later UTC day) still refuse.
+  const h = harness();
+  try {
+    await h.run(coreTasks(1));
+    assert.equal(hybridLedgerRows(h.dirs.ledgerPath), 1);
+    const logs: string[] = [];
+    const later = Date.UTC(2027, 0, 5, 12, 0, 0);
+    const code = await hybridMain(['--check'], exaEnv(), {
+      now: () => later,
+      dailyFraction: 0.05,
+      privateDir: path.join(h.dirs.dir, 'fresh-private'),
+      snapshotsDir: path.join(h.dirs.dir, 'fresh-snapshots'),
+      ledgerPath: h.dirs.ledgerPath,
+      engineUsagePath: h.dirs.engineUsagePath,
+      log: (line) => logs.push(line)
+    });
+    assert.equal(code, 2);
+    assert.match(logs.at(-1) ?? '', /already has 1 row\(s\) from an earlier hybrid run/);
+  } finally {
+    h.ledger.close();
+    h.dirs.cleanup();
   }
 });
 
@@ -536,6 +613,45 @@ test('run: every URL is fetched once per task and all arms see the same converte
       }
       assert.ok(shared >= 2, `${id}: H shares pages with S and X`);
     }
+  } finally {
+    h.ledger.close();
+    h.dirs.cleanup();
+  }
+});
+
+function outcomes(retrieval: RetrievalResult | undefined): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const p of retrieval?.pages ?? []) out.set(p.candidate.url, 'ok');
+  for (const f of retrieval?.failures ?? []) out.set(f.candidate.url, f.failure);
+  for (const d of retrieval?.duplicates ?? []) out.set(d.candidate.url, 'duplicate');
+  return out;
+}
+
+test('run: a page S would have given up on under its deadline has the same outcome in every arm', async () => {
+  // Deadline 3.5 s leaves a 1 s window before the 2.5 s ranking reserve. Read live, S stopped at its
+  // window while the slow page (1.5 s) was still loading, and H, read later, got it from the cache.
+  const slow = 'https://s2.example.org/t-1';
+  const h = harness({ deadlineMs: 3_500, delay: (url) => (url === slow ? 1_500 : 0) });
+  try {
+    const output = await h.run([task('T-1')]);
+    assert.equal(h.calls.get(slow), 1);
+    const byArm = new Map(h.observed.map((o) => [o.arm, outcomes(o.replay.reading?.retrieval)]));
+    const s = byArm.get('S') as Map<string, string>;
+    const hh = byArm.get('H') as Map<string, string>;
+    assert.equal(s.get(slow), 'ok', 'S reads the slow page');
+    assert.equal(hh.get(slow), 'ok', 'H reads the same page');
+    let both = 0;
+    for (const [url, outcome] of s) {
+      if (!hh.has(url)) continue;
+      both += 1;
+      assert.equal(hh.get(url), outcome, url);
+    }
+    assert.ok(both >= 3);
+    assert.equal(output.tasks[0].arms.S.pagesRead, 3);
+    assert.deepEqual(output.tasks[0].pages, { fetches: 5, late: 0, settled: true });
+    // The S snapshot records the slow page as read, so eval:score replays the same outcome.
+    const snapshot = JSON.parse(readFileSync(path.join(h.dirs.snapshotsDir, `${DATE}-hybrid-s`, 'T-1.json'), 'utf8'));
+    assert.equal(snapshot.documents.find((d: { url: string }) => d.url === slow)?.ok, true);
   } finally {
     h.ledger.close();
     h.dirs.cleanup();
@@ -674,24 +790,69 @@ test('G4-H criteria: a passing run, and each criterion failing on its own', () =
   assert.equal(ledgerCase(null), false);
   // An incomplete run never passes, even when every criterion holds on what ran.
   assert.equal(computeG4H({ ...base, tasks: records(10, h, s), complete: false }).pass, false);
-  // Unsupported or failed tasks and tasks without answer patterns are outside the scope.
-  const scoped = records(10, h, s).map((t, i) => (i === 0 ? { ...t, answerPatterns: 0 } : i === 1 ? { ...t, arms: { ...t.arms, H: { ...t.arms.H, unsupported: true } } } : t));
+  // Failed tasks and tasks without answer patterns are outside the scope; unsupported tasks are not
+  // (the plan excludes engine failures only and reports unsupported tasks separately).
+  const scoped = records(10, h, s).map((t, i) =>
+    i === 0
+      ? { ...t, answerPatterns: 0 }
+      : i === 1
+        ? { ...t, arms: { ...t.arms, H: { ...t.arms.H, unsupported: true } } }
+        : i === 2
+          ? { ...t, arms: { ...t.arms, H: { status: 'engine_failure' as const, unsupported: false } } }
+          : t
+  );
   assert.equal(answerCounts(scoped, 'H').scorable, 8);
 });
 
-test('sharedDocuments: one fetch per URL, independent of the first caller giving up', async () => {
-  let calls = 0;
+test('G4-H criteria: a task unsupported on S stays in S\'s count, so it cannot hand criterion 2 to H', () => {
+  // S answers 6 of 10 in C, one of them (T-5) a task unsupported on searxng; H answers 5.
+  const s = (i: number) => ({ ...arm({ A: false, B: false, C: i < 6 }), unsupported: i === 5 });
+  const h = (i: number) => arm({ A: false, B: false, C: i < 5 });
+  const verdict = computeG4H({ tasks: records(10, h, s), dispatches: 10, ledgerHealthy: true, activity: cleanLedger, budgetPropertyTest: true, complete: true });
+  assert.equal(answerCounts(records(10, h, s), 'S').C, 6);
+  assert.equal(verdict.criteria[1].pass, false, 'dropping T-5 from S would read 5 ≥ 5 and pass');
+  assert.match(verdict.criteria[1].detail, /H C 5 \(of 10\) vs S C 6 \(of 10\)/);
+  assert.match(verdict.criteria[1].detail, /H lost: T-5/);
+  // Criteria 3 and 4 look at the unsupported task's results as well.
+  const bad = (i: number) => ({ ...arm({ A: false, B: false, C: i < 6 }, i === 5 ? { citation: { checked: 2, verbatim: 1, violations: [{ evidence: 'S1.p0', kind: 'page_passage', reason: 'not_verbatim' }] } } : {}), unsupported: i === 5 });
+  assert.equal(computeG4H({ tasks: records(10, h, bad), dispatches: 10, ledgerHealthy: true, activity: cleanLedger, budgetPropertyTest: true, complete: true }).criteria[2].pass, false);
+});
+
+test('G4-H criteria: an arm with no checked passage makes criterion 3 not evaluable, not a pass', () => {
+  const s = (i: number) => arm({ A: false, B: false, C: i < 6 });
+  const h = (i: number) => arm({ A: i < 3, B: i < 5, C: true });
+  const tasks = records(10, h, s).map((t) => ({ ...t, arms: { ...t.arms, X: { status: 'exa_failure' as const, unsupported: false, failure: 'server_error:http_500' } } }));
+  const verdict = computeG4H({ tasks, dispatches: 10, ledgerHealthy: true, activity: cleanLedger, budgetPropertyTest: true, complete: true });
+  assert.equal(verdict.criteria[2].pass, false);
+  assert.match(verdict.criteria[2].detail, /X n\/a \(no passage checked\)/);
+  assert.match(verdict.criteria[2].detail, /not evaluable for X/);
+  assert.equal(verdict.pass, false);
+});
+
+test('settledDocuments: one fetch per URL under a fixed timeout, independent of which caller asked first or gave up', async () => {
+  const seen: { timeoutMs: number; signal?: AbortSignal }[] = [];
   const inner: DocumentService = async (request) => {
-    calls += 1;
-    assert.equal(request.signal, undefined, 'the shared fetch is not tied to one caller');
+    seen.push({ timeoutMs: request.timeoutMs, signal: request.signal });
     return page(request.url, 'text');
   };
-  const { service, fetches } = sharedDocuments(inner);
+  const { service, fetches } = settledDocuments(inner, 4_000);
   const controller = new AbortController();
   const first = service({ url: 'https://a.example.org/', timeoutMs: 1_000, signal: controller.signal });
   controller.abort();
   const second = await service({ url: 'https://a.example.org/', timeoutMs: 1_000 });
   assert.equal(await first, second);
-  assert.equal(calls, 1);
+  assert.equal(seen.length, 1);
   assert.equal(fetches(), 1);
+  assert.equal(seen[0].timeoutMs, 4_000, "the fixed page timeout, not the caller's remaining deadline");
+  assert.notEqual(seen[0].signal, controller.signal, 'the shared fetch is not tied to one caller');
+  assert.equal(seen[0].signal?.aborted, false);
+
+  // A page that never answers settles as a timeout by its own bound, the same failure for every caller.
+  const hanging = settledDocuments(() => new Promise<RetrievedDocument>(() => undefined), 20);
+  const a = hanging.service({ url: 'https://b.example.org/', timeoutMs: 1 });
+  const b = hanging.service({ url: 'https://b.example.org/', timeoutMs: 1 });
+  assert.equal(a, b);
+  await assert.rejects(a, /page timeout/);
+  await hanging.settle();
+  assert.equal(hanging.fetches(), 1);
 });

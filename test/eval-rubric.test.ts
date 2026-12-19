@@ -167,7 +167,7 @@ test('budget check: the stated estimate and a re-measure must both be within the
   assert.equal(checkBudget(big, 800).ok, false, 'the re-measured size counts even when the stated estimate is low');
 });
 
-test('eval:score: core and supplementary are reported separately; unsupported tasks are excluded from counts and listed', async () => {
+test('eval:score: core and supplementary are reported separately; unsupported tasks are listed, kept in the pre-registered G4 and shown without in a non-gating line', async () => {
   const base = fixtureTasks();
   const byId = new Map(base.map((task) => [task.id, task]));
   const tasks: EvalTask[] = [
@@ -191,9 +191,15 @@ test('eval:score: core and supplementary are reported separately; unsupported ta
   const { scores, markdown } = await scoreSnapshot({ snapshotDir: SNAPSHOT, tasks });
   const fx2 = scores.find((s) => s.task.id === 'FX-2');
   assert.equal(fx2?.unsupported, true);
-  // FX-2 left the heldout counts: only the engine failure FX-3 remains, so no scorable task.
-  assert.match(markdown, /## Gate G4 \(budget 2500\)[\s\S]*?\| heldout \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \| fail \|/);
-  assert.match(markdown, /Unsupported on searxng and excluded above \(answer-bearing A\/B\/C at 2500\): FX-2 no\/yes\/yes/);
+  // The pre-registered G4 rule counts tasks with answer patterns that were not engine failures: FX-2
+  // stays in (FX-3, the engine failure, does not), exactly as before unsupportedOn existed.
+  assert.match(markdown, /## Gate G4 \(budget 2500\)[\s\S]*?\| heldout \| 1 \| 0 \| 1 \| 1 \| 1 \| 0 \| fail \|/);
+  // The other pre-registered sections keep it as well.
+  assert.match(markdown, /## Engine status\n\n[^\n]+\n[^\n]+\n[^\n]+\n\| heldout \| 2 \| FX-3 \|/);
+  assert.match(markdown, /### heldout — budget 2500\n\n[^\n]+\n[^\n]+\n\| A \| 0\/1 \(0%\) \|[^\n]*\n\| B \| 1\/1 \(100%\) \|/);
+  // Separately and not gating: the same counts without FX-2.
+  assert.match(markdown, /Not gating: the same counts without tasks unsupported on searxng \(FX-2\)\.\n\n[^\n]+\n[^\n]+\n[^\n]+\n\| heldout \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \|/);
+  assert.match(markdown, /Unsupported on searxng, included in G4 above \(answer-bearing A\/B\/C at 2500\): FX-2 no\/yes\/yes/);
   assert.match(markdown, /## Core set: unsupported tasks[\s\S]*?\| heldout \| 1 \| FX-2 \|/);
   assert.match(markdown, /\| FX-2 \| software_docs \| ok \(unsupported\) \|/);
   // Navigational FX-4: the expected source is listed by every variant.

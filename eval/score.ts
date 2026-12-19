@@ -582,7 +582,7 @@ function renderReport(args: {
   const draft = scores.filter((score) => score.task.labelStatus !== 'frozen').length;
   const sets = TASK_SETS.map((set) => ({ set, scores: scores.filter((score) => (score.task.set ?? 'core') === set) })).filter((entry) => entry.scores.length > 0);
   const summary = (group: readonly TaskScore[]) =>
-    `${group.length} task(s); engine failures: ${group.filter((s) => s.status === 'engine_failure' && !s.unsupported).length} (excluded from ranking comparisons); unsupported on ${args.arm}: ${group.filter((s) => s.unsupported).length}; missing from snapshot: ${group.filter((s) => s.status === 'missing').length}`;
+    `${group.length} task(s); engine failures: ${group.filter((s) => s.status === 'engine_failure').length} (excluded from ranking comparisons; ${group.filter((s) => s.status === 'engine_failure' && s.unsupported).length} of them on unsupported tasks); unsupported on ${args.arm}: ${group.filter((s) => s.unsupported).length}; missing from snapshot: ${group.filter((s) => s.status === 'missing').length}`;
   const out: string[] = [];
 
   out.push(`# Evaluation report — snapshot ${manifest.date}`, '');
@@ -615,12 +615,15 @@ function splitsOf(split: SplitOption): Split[] {
   return split === 'all' ? ['dev', 'heldout'] : [split];
 }
 
-/** The core report: the M4-T5 sections (unsupported tasks excluded from every count), then the new sections. */
+/**
+ * The core report: the M4-T5 sections computed exactly as pre-registered (every task, unsupported ones
+ * included and marked; the G4 rule counts tasks with answer patterns that were not engine failures),
+ * then a separate, non-gating G4 line without unsupported tasks, then the new sections.
+ */
 function renderCore(args: RenderArgs): string {
   const { manifest, scores, budgets } = args;
   const splits = splitsOf(args.split);
   const gateBudget = gateBudgetOf(budgets);
-  const scored = scores.filter((score) => !score.unsupported);
   const out: string[] = [];
 
   // Engine status.
@@ -629,13 +632,13 @@ function renderCore(args: RenderArgs): string {
     table(
       ['Split', 'Tasks', 'Engine-failure tasks', 'Mean unresponsive engines', 'Brave-only results dropped'],
       splits.map((s) => {
-        const group = scored.filter((score) => score.task.split === s && score.status !== 'missing');
+        const group = scores.filter((score) => score.task.split === s && score.status !== 'missing');
         return [s, group.length, group.filter((g) => g.status === 'engine_failure').map((g) => g.task.id).join(', ') || 'none', fmt(mean(group.map((g) => g.unresponsive))), group.reduce((sum, g) => sum + g.droppedBrave, 0)];
       })
     ),
     ''
   );
-  const present = scored.filter((score) => score.status !== 'missing');
+  const present = scores.filter((score) => score.status !== 'missing');
   const engines = new Map<string, { answered: number; unresponsive: number; reasons: Set<string> }>();
   const entry = (name: string) => {
     let value = engines.get(name);
@@ -669,7 +672,7 @@ function renderCore(args: RenderArgs): string {
     table(
       ['Split', 'Tasks', 'Engine failures', 'Source recall', 'Source MRR'],
       splits.map((s) => {
-        const group = scored.filter((score) => score.task.split === s && score.status !== 'missing');
+        const group = scores.filter((score) => score.task.split === s && score.status !== 'missing');
         const withSources = group.filter((g) => g.sourceRank !== undefined);
         const hits = withSources.filter((g) => g.status !== 'engine_failure' && typeof g.sourceRank === 'number');
         const rr = withSources.map((g) => (g.status !== 'engine_failure' && typeof g.sourceRank === 'number' ? 1 / g.sourceRank : 0));
@@ -685,7 +688,7 @@ function renderCore(args: RenderArgs): string {
     table(
       ['Split', 'Tasks', 'Pages attempted', 'Pages read', 'Fetch success', 'Expected source read'],
       splits.map((s) => {
-        const group = scored.filter((score) => score.task.split === s && score.status === 'ok');
+        const group = scores.filter((score) => score.task.split === s && score.status === 'ok');
         const attempted = group.reduce((sum, g) => sum + g.pagesAttempted, 0);
         const read = group.reduce((sum, g) => sum + g.pagesRead, 0);
         const expected = group.filter((g) => g.expectedRead !== undefined);
@@ -700,7 +703,7 @@ function renderCore(args: RenderArgs): string {
   for (const s of splits) {
     for (const budget of budgets) {
       out.push(`### ${s} — budget ${budget}`, '');
-      const group = scored.filter((score) => score.task.split === s && score.status === 'ok' && score.variants);
+      const group = scores.filter((score) => score.task.split === s && score.status === 'ok' && score.variants);
       out.push(
         table(
           ['Variant', 'Answer-bearing', 'MRR', 'nDCG@5', 'P@5', 'Duplicate rate', 'Hosts (mean)', 'Est. tokens (mean)', 'Freshness (mean)'],
@@ -734,17 +737,33 @@ function renderCore(args: RenderArgs): string {
     table(
       ['Split', 'Scorable tasks', 'A', 'B', 'C', 'C − A', 'C − B', 'G4'],
       splits.map((s) => {
-        const group = scored.filter((g) => g.task.split === s && g.status === 'ok' && g.variants?.get(gateBudget)?.get('C')?.hasAnswer !== null);
+        const group = scores.filter((g) => g.task.split === s && g.status === 'ok' && g.variants?.get(gateBudget)?.get('C')?.hasAnswer !== null);
         const [a, b, c] = [count(group, 'A', gateBudget), count(group, 'B', gateBudget), count(group, 'C', gateBudget)];
         return [s, group.length, a, b, c, c - a, c - b, c >= a + 3 && c >= b + 3 ? 'pass' : 'fail'];
       })
     ),
     ''
   );
+  // Not gating (G4 is the table above): the same counts without tasks unsupported on this arm.
   const unsupportedScorable = scores.filter((g) => g.unsupported && g.status === 'ok' && g.variants?.get(gateBudget)?.get('C')?.hasAnswer !== null);
+  if (scores.some((g) => g.unsupported)) {
+    out.push(
+      `Not gating: the same counts without tasks unsupported on ${args.arm} (${scores.filter((g) => g.unsupported).map((g) => g.task.id).join(', ')}).`,
+      '',
+      table(
+        ['Split', 'Scorable tasks', 'A', 'B', 'C', 'C − A', 'C − B'],
+        splits.map((s) => {
+          const group = scores.filter((g) => !g.unsupported && g.task.split === s && g.status === 'ok' && g.variants?.get(gateBudget)?.get('C')?.hasAnswer !== null);
+          const [a, b, c] = [count(group, 'A', gateBudget), count(group, 'B', gateBudget), count(group, 'C', gateBudget)];
+          return [s, group.length, a, b, c, c - a, c - b];
+        })
+      ),
+      ''
+    );
+  }
   if (unsupportedScorable.length > 0) {
     out.push(
-      `Unsupported on ${args.arm} and excluded above (answer-bearing A/B/C at ${gateBudget}): ` +
+      `Unsupported on ${args.arm}, included in G4 above (answer-bearing A/B/C at ${gateBudget}): ` +
         unsupportedScorable
           .map((g) => `${g.task.id} ${(['A', 'B', 'C'] as const).map((v) => (g.variants?.get(gateBudget)?.get(v)?.hasAnswer ? 'yes' : 'no')).join('/')}`)
           .join('; '),
@@ -762,7 +781,7 @@ function renderCore(args: RenderArgs): string {
           let gained = 0;
           let better = 0;
           let worse = 0;
-          for (const g of scored.filter((score) => score.task.split === s && score.status === 'ok')) {
+          for (const g of scores.filter((score) => score.task.split === s && score.status === 'ok')) {
             const on = g.variants?.get(budget)?.get('C');
             const off = g.variants?.get(budget)?.get('C0');
             if (!on || !off || on.hasAnswer === null) continue;
@@ -785,12 +804,12 @@ function renderCore(args: RenderArgs): string {
   out.push(`## Per category (budget ${gateBudget})`, '');
   for (const s of splits) {
     out.push(`### ${s}`, '');
-    const categories = [...new Set(scored.filter((g) => g.task.split === s).map((g) => g.task.category))];
+    const categories = [...new Set(scores.filter((g) => g.task.split === s).map((g) => g.task.category))];
     out.push(
       table(
         ['Category', 'Tasks', 'Engine failures', 'Source recall', ...VARIANTS.map((v) => `${v} answer-bearing`)],
         categories.map((category) => {
-          const group = scored.filter((g) => g.task.split === s && g.task.category === category && g.status !== 'missing');
+          const group = scores.filter((g) => g.task.split === s && g.task.category === category && g.status !== 'missing');
           const withSources = group.filter((g) => g.sourceRank !== undefined);
           const ok = group.filter((g) => g.status === 'ok' && g.variants?.get(gateBudget)?.get('C')?.hasAnswer !== null);
           return [
@@ -920,7 +939,9 @@ function renderExtras(args: RenderArgs & { label: string }): string {
   out.push(
     `## ${label}: unsupported tasks`,
     '',
-    `Tasks with no engine for their category on arm \`${args.arm}\`: counted here only, excluded from success and failure counts.`,
+    label === SET_LABEL.core
+      ? `Tasks with no engine for their category on arm \`${args.arm}\`. The pre-registered core sections and Gate G4 above keep them, marked "(unsupported)", as the rule was registered; the non-gating line under G4 and the sections below leave them out.`
+      : `Tasks with no engine for their category on arm \`${args.arm}\`: counted here only, excluded from success and failure counts.`,
     '',
     table(
       ['Split', 'Unsupported', 'Tasks'],
