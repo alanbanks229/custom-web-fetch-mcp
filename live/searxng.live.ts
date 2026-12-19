@@ -7,6 +7,10 @@
  * - deployment: the container answers. Fails the run.
  * - contract:   SearXNG's API still behaves as the adapter and probe expect. Fails the run.
  * - upstream:   individual engines answered or not. Reported only, never fails the run.
+ *
+ * Every search it sends is gated and charged in the shared engine usage store
+ * (src/search/engine-usage.ts), like the server's own: an engine over its quota is not sent, and the
+ * run refuses to send any search when that store is not usable.
  */
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -18,6 +22,9 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+
+import { MIN_REQUEST_TIME_MS } from '../src/search/engine-limits.js';
+import { defaultEngineUsagePath, openEngineUsageStore } from '../src/search/engine-usage.js';
 
 const run = promisify(execFile);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -33,6 +40,34 @@ const QUERIES: Record<string, string> = {
 };
 
 const verdicts = { deployment: 'pass', contract: 'pass', upstream: [] as string[] };
+
+// These are real engine requests, so they use the production store on purpose: the explicit path
+// bypasses the refusal that keeps unit tests (also run with NODE_TEST_CONTEXT) off that file.
+const engineUsage = openEngineUsageStore({ dbPath: defaultEngineUsagePath() });
+
+type Gate = { readonly sent: string[]; readonly skipped: string[] } | { readonly refused: string };
+
+/** Reserves (and charges) one SearXNG search for `engines`, waiting for their spacing. */
+async function gate(engines: readonly string[]): Promise<Gate> {
+  if (engines.length === 0) return { refused: 'no enabled engine' };
+  try {
+    const reservation = engineUsage.reserve({ engines, deadline: Date.now() + 30_000, minRequestMs: MIN_REQUEST_TIME_MS });
+    if (!reservation.ok) {
+      return { refused: `every engine is at its ${reservation.reason} limit; retry in ${Math.ceil(reservation.retryAfterMs / 1_000)} s` };
+    }
+    const waitMs = reservation.slot - Date.now();
+    if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+    return { sent: [...reservation.included], skipped: reservation.skipped.map((s) => `${s.engine} (${s.reason})`) };
+  } catch (error) {
+    return { refused: (error as Error).message };
+  }
+}
+
+async function enabledEngines(): Promise<Array<{ name: string; enabled: boolean; categories: string[] }>> {
+  const response = await fetch(new URL('/config', BASE), { signal: AbortSignal.timeout(5_000) });
+  const config = (await response.json()) as { engines: Array<{ name: string; enabled: boolean; categories: string[] }> };
+  return config.engines.filter((e) => e.enabled);
+}
 
 function assertLoopback(url: URL): void {
   const host = url.hostname.replace(/^\[|\]$/g, '');
@@ -54,14 +89,16 @@ async function post(base: URL, form: Record<string, string>, timeoutMs = 15_000)
   });
 }
 
-function contract(fn: () => Promise<void>): (t: { skip: (message?: string) => void }) => Promise<void> {
+type Skip = { skip: (message?: string) => void };
+
+function contract(fn: (t: Skip) => Promise<void>): (t: Skip) => Promise<void> {
   return async (t) => {
     if (verdicts.deployment !== 'pass') {
       t.skip('deployment check failed; contract not checked');
       return;
     }
     try {
-      await fn();
+      await fn(t);
     } catch (error) {
       verdicts.contract = 'FAIL';
       throw error;
@@ -70,6 +107,7 @@ function contract(fn: () => Promise<void>): (t: { skip: (message?: string) => vo
 }
 
 after(() => {
+  engineUsage.close();
   console.log('\n=== test:live verdicts ===');
   console.log(`deployment: ${verdicts.deployment}`);
   console.log(`contract:   ${verdicts.contract}`);
@@ -93,6 +131,15 @@ test('deployment: /healthz answers 200', async () => {
   }
 });
 
+test('deployment: the engine usage store is usable (otherwise no search is sent)', () => {
+  const health = engineUsage.health();
+  if (!health.ok) {
+    verdicts.deployment = 'FAIL';
+    verdicts.contract = 'not checked';
+    assert.fail(`Engine quotas cannot be honoured: ${health.detail} (${engineUsage.location}). Check with: npm run search:engine-usage`);
+  }
+});
+
 test(
   'contract: format=json without a query returns 400 with a JSON error',
   contract(async () => {
@@ -105,8 +152,14 @@ test(
 
 test(
   'contract: a real query returns the seven top-level keys and results with url, title, engines, positions',
-  contract(async () => {
-    const response = await post(BASE, { q: 'node fs readFile', format: 'json', locale: 'en' });
+  contract(async (t) => {
+    // As the adapter sends it: explicit engines= (the general category's enabled engines within quota).
+    const gated = await gate((await enabledEngines()).filter((e) => e.categories.includes('general')).map((e) => e.name));
+    if ('refused' in gated) {
+      t.skip(`not sent: ${gated.refused}`);
+      return;
+    }
+    const response = await post(BASE, { q: 'node fs readFile', format: 'json', locale: 'en', engines: gated.sent.join(',') });
     assert.equal(response.status, 200);
     assert.match(response.headers.get('content-type') ?? '', /application\/json/);
     const body = (await response.json()) as Record<string, unknown>;
@@ -200,10 +253,15 @@ test('upstream: each enabled engine answers a fixed query (informational, never 
     t.skip('deployment check failed');
     return;
   }
-  const response = await fetch(new URL('/config', BASE), { signal: AbortSignal.timeout(5_000) });
-  const config = (await response.json()) as { engines: Array<{ name: string; enabled: boolean; categories: string[] }> };
-  for (const engine of config.engines.filter((e) => e.enabled)) {
+  for (const engine of await enabledEngines()) {
     const category = engine.categories.find((c) => QUERIES[c]) ?? 'general';
+    const gated = await gate([engine.name]);
+    if ('refused' in gated || gated.sent.length === 0) {
+      const reason = 'refused' in gated ? gated.refused : gated.skipped.join(', ');
+      t.diagnostic(`${engine.name}: not sent (${reason})`);
+      verdicts.upstream.push(`${engine.name} (not sent: ${reason})`);
+      continue;
+    }
     let line: string;
     try {
       const res = await post(BASE, { q: QUERIES[category], format: 'json', engines: engine.name, locale: 'en' }, 20_000);
@@ -219,7 +277,6 @@ test('upstream: each enabled engine answers a fixed query (informational, never 
       verdicts.upstream.push(`${engine.name} (request failed)`);
     }
     t.diagnostic(line);
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
   }
 });
 
@@ -232,6 +289,7 @@ test('end-to-end: web_search discovery through the MCP endpoint against this Sea
   const { createApp } = await import('../src/app.js');
   const { loadConfig } = await import('../src/config.js');
   const { createLogger } = await import('../src/utils/logger.js');
+  const { createSearchServices } = await import('../src/search/web-search.js');
   const config = loadConfig({
     HOST: '127.0.0.1',
     PORT: '0',
@@ -240,7 +298,9 @@ test('end-to-end: web_search discovery through the MCP endpoint against this Sea
     WEB_SEARCH_ENABLED: 'true',
     SEARXNG_BASE_URL: BASE.origin
   });
-  const app = createApp(config, { logger: createLogger('error') });
+  const logger = createLogger('error');
+  // The shared store gates and charges this search's engines too.
+  const app = createApp(config, { logger, search: createSearchServices(config, logger, { searxngEngineUsage: engineUsage }) });
   const server = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   const port = (server.address() as net.AddressInfo).port;
@@ -256,6 +316,10 @@ test('end-to-end: web_search discovery through the MCP endpoint against this Sea
     const tools = (await call('tools/list')).result.tools.map((tool: { name: string }) => tool.name);
     assert.ok(tools.includes('web_search'), 'web_search is listed while SearXNG is ready');
     const result = (await call('tools/call', { name: 'web_search', arguments: { query: 'node fs readFile', mode: 'discovery' } })).result;
+    if (result.isError === true && /"SEARCH_RATE_LIMITED"/.test(result.content?.[0]?.text ?? '')) {
+      t.skip(`not sent: engine quotas or spacing (${result.content[0].text})`);
+      return;
+    }
     assert.notEqual(result.isError, true, result.content?.[0]?.text);
     const out = result.structuredContent;
     assert.equal(out.ok, true);

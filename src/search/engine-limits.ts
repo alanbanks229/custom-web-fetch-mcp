@@ -5,8 +5,9 @@ import type { SearchCategory } from './types.js';
  * Per-engine limits for the requests SearXNG makes on our behalf. Each SearXNG /search runs every
  * engine named in its `engines=` parameter once (PubMed makes two upstream calls: esearch + efetch).
  * SearXNG's own `outgoing.retries` is 0 (the default; not set in deploy/searxng/settings.yml), so it
- * does not repeat a request; the one reconnect it makes after a dropped keep-alive connection is not
- * counted (that request was never served).
+ * does not repeat a request. It does resend once after a connection error (searx/network/network.py,
+ * call_client); the upstream may have received the first attempt. That possible extra request per
+ * engine per search is not counted; the safety margins below absorb it.
  *
  * Values sit below each provider's published limit (safety margin). Windows: minute and hour are
  * rolling; day is the UTC day; month is the UTC calendar month.

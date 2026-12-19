@@ -426,8 +426,9 @@ export function createSearxngProvider(options: SearxngProviderOptions): SearchPr
     }
 
     const parsed = withSkipped(parseResults(result.body, request, timeRange, now(), started, described?.info.version), result.skipped);
-    // Only answers with results are cached, so an engine outage never pins an empty answer.
-    if (options.cache && parsed.candidates.length > 0) {
+    // Only answers with results are cached, so an engine outage never pins an empty answer. An answer
+    // that left engines out (quota or spacing) is not cached either: they may be available again soon.
+    if (options.cache && parsed.candidates.length > 0 && result.skipped.length === 0) {
       options.cache.set(key, parsed);
     }
 

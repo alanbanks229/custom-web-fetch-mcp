@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -163,6 +164,28 @@ test('engine usage: created with owner-only permissions (dir 0700, file 0600)', 
     assert.equal(statSync(path.dirname(t.dbPath)).mode & 0o777, 0o700);
     assert.equal(statSync(t.dbPath).mode & 0o777, 0o600);
   } finally {
+    t.cleanup();
+  }
+});
+
+test('engine usage: losing a creation race to another process (EEXIST) still opens the store', () => {
+  const t = tempStore();
+  const realExistsSync = fs.existsSync;
+  try {
+    t.store.close();
+    // The other process created the file between this process's existence check and its 'wx' open.
+    fs.existsSync = ((target: fs.PathLike) => (String(target) === t.dbPath ? false : realExistsSync(target))) as typeof fs.existsSync;
+    syncBuiltinESMExports();
+    const second = openEngineUsageStore({ dbPath: t.dbPath });
+    try {
+      assert.deepEqual(second.health(), { ok: true });
+      assert.equal(second.reserve({ engines: ['mwmbl'], deadline: FAR, minRequestMs: 0 }).ok, true);
+    } finally {
+      second.close();
+    }
+  } finally {
+    fs.existsSync = realExistsSync;
+    syncBuiltinESMExports();
     t.cleanup();
   }
 });
@@ -496,6 +519,26 @@ test('provider: a cache hit charges nothing', async () => {
       assert.equal(hit.diagnostics.cached, true);
       assert.equal(searches().length, 1);
       assert.equal(usageOf(t.store, 'mwmbl')?.minute, 1);
+    } finally {
+      t.cleanup();
+    }
+  });
+});
+
+test('provider: an answer that left engines out is not cached (they may be available again soon)', async () => {
+  await withMock(async (mock, searches) => {
+    const t = tempStore({ limits: (engine) => ({ ...engineLimit(engine), minIntervalMs: engine === 'wikidata' ? 60_000 : 20 }) });
+    try {
+      const p = provider(mock, t.store, { cache: new TtlCache<SearchProviderResponse>(60_000, 10) });
+      await p.search(REQUEST, opts());
+      const reduced = await p.search({ ...REQUEST, query: 'second' }, opts(5_000));
+      assert.deepEqual(reduced.diagnostics.enginesSkipped, [{ engine: 'wikidata', reason: 'spacing' }]);
+      const again = await p.search({ ...REQUEST, query: 'second' }, opts(5_000));
+      assert.notEqual(again.diagnostics.cached, true);
+      assert.equal(searches().length, 3, 'the reduced answer was not served from the cache');
+      const full = await p.search(REQUEST, opts());
+      assert.equal(full.diagnostics.cached, true, 'a complete answer is still cached');
+      assert.equal(searches().length, 3);
     } finally {
       t.cleanup();
     }

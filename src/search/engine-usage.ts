@@ -145,8 +145,13 @@ export function openEngineUsageStore(options: EngineUsageOptions = {}): EngineUs
       }
 
       if (!existsSync(location)) {
-        // Owner-only before SQLite opens it.
-        closeSync(openSync(location, 'wx', 0o600));
+        // Owner-only before SQLite opens it. EEXIST: another process created it first; the
+        // permission check below still applies.
+        try {
+          closeSync(openSync(location, 'wx', 0o600));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
       }
     } catch {
       return unusable('the engine usage store could not be created');
