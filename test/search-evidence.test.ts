@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { estimateTokens } from '../src/search/budget.js';
-import type { Chunk, ScoredChunk } from '../src/search/chunker.js';
+import { chunkDocument, type Chunk, type ScoredChunk } from '../src/search/chunker.js';
 import {
   BUDGET_STOP_FACTOR,
   EVIDENCE_POOL_BALANCED,
@@ -151,4 +151,51 @@ test('evidence: empty input → []; deterministic', () => {
   const ranked = Array.from({ length: 24 }, (_, i) => scored(i % 5, i, i % 7 === 0 ? 'shared words about the same topic here' : distinct()));
   const options = { pool: 24, budgetTokens: 1_000, eligible: everything };
   assert.deepEqual(selectEvidence(ranked, options), selectEvidence(ranked, options));
+});
+
+const normalise = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+test('evidence: a detached passage (a heading line before it) is not merged into its predecessor', () => {
+  const a = scored(0, 3);
+  const b = scored(0, 4);
+  const detached: ScoredChunk = { chunk: { ...b.chunk, headingPath: ['H0', 'Next'], detached: true }, score: 1 };
+  const c = scored(0, 5);
+  const selected = selectEvidence([detached, a, c], { pool: 16, budgetTokens: BIG, eligible: everything });
+  // 3 and 4 stay apart; 4 and 5 are contiguous and merge, at 4's (better) position.
+  assert.deepEqual(
+    selected.map((p) => [p.firstIndex, p.headingPath, p.text, p.rank]),
+    [
+      [4, ['H0', 'Next'], `${b.chunk.text}\n\n${c.chunk.text}`, 1],
+      [3, ['H0'], a.chunk.text, 2]
+    ]
+  );
+});
+
+test('evidence: every passage selected from a chunked page is a verbatim span of it, also across headings', () => {
+  // Distinct words per paragraph, so no passage is dropped as a near-duplicate of another.
+  const para = (topic: string, n: number) => `Paragraph ${n} about ${topic}: ${distinct(18)}.`;
+  const markdown = [
+    '# Widget',
+    '## Overview',
+    ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => para('the widget', n)),
+    '## Timeouts',
+    'The widget frobnicate call has a default timeout of 30 seconds; pass timeoutMs to change it.',
+    '## Other',
+    ...[1, 2, 3].map((n) => para('widget internals', n))
+  ].join('\n\n');
+  const { chunks } = chunkDocument(markdown, 0);
+  assert.ok(chunks.length >= 4);
+  assert.ok(chunks.some((c, i) => i > 0 && !c.detached), 'the page has contiguous neighbours');
+  assert.ok(chunks.filter((c) => c.detached).length >= 2, 'and heading-separated ones');
+
+  const page = normalise(markdown);
+  const ranked = chunks.map((chunk) => ({ chunk, score: 1 }));
+  for (const diversity of [true, false]) {
+    const selected = selectEvidence(ranked, { pool: 16, budgetTokens: BIG, eligible: everything, diversity });
+    assert.equal(selected.length < chunks.length, diversity, 'diversity merges the contiguous neighbours; top-N does not merge');
+    for (const passage of selected) assert.ok(page.includes(normalise(passage.text)), `passage ${passage.firstIndex} is verbatim`);
+    // Nothing is lost: every chunk is in some passage, and no passage spans a heading.
+    assert.equal(normalise(selected.map((p) => p.text).join(' ')).length, normalise(chunks.map((c) => c.text).join(' ')).length);
+    for (const passage of selected) assert.ok(!passage.text.includes('#'), 'no heading line inside a passage');
+  }
 });

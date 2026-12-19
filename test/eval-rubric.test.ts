@@ -14,7 +14,7 @@ import {
   rubricMetrics,
   sourceType
 } from '../eval/rubric.js';
-import { parseSet, reportName, scoreSnapshot } from '../eval/score.js';
+import { parseSet, reportName, scoreSnapshot, type Variant } from '../eval/score.js';
 import type { WebSearchResult } from '../src/search/contract.js';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'eval');
@@ -212,11 +212,25 @@ test('eval:score: core and supplementary are reported separately; unsupported ta
   const supplementary = markdown.slice(supplementaryAt);
   assert.match(supplementary, /\| FX-1 \| software_docs \| ok \| 1\/2 \|/);
   assert.match(supplementary, /### Supplementary set: dev — budget 2500\n\n[^\n]+\n[^\n]+\n\| A \| 1 \| 0\.00 \|[^\n]*\n\| B \| 1 \| 0\.50 \|/);
-  // Citation accuracy on recorded pages. B (page prefixes) and E are verbatim. C and C0 merge adjacent
-  // passages across a heading (FX-1, FX-2), which drops the heading line: reported as a violation
-  // ("blocks_in_order": every block is on the page, in order, but not contiguously).
-  assert.match(markdown, /## Core set: citation accuracy[\s\S]*?\| dev \| 2500 \| n\/a \| 4\/4 \(100%\) \| 4\/5 \(80%\) \| 4\/5 \(80%\) \| 7\/7 \(100%\) \|/);
-  assert.match(markdown, /\| FX-1 \| 2500 \| C \| S1\.p2 \| page_passage \| blocks_in_order \|/);
+  // Citation accuracy on recorded pages: every variant that presents page passages is verbatim. C and
+  // C0 used to merge adjacent passages across a heading (FX-1, FX-2), which dropped the heading line
+  // and was reported as "blocks_in_order"; passages separated by a heading now stay separate (more
+  // passages: 6 instead of 5 at dev 2500, every one verbatim).
+  const citation = markdown.slice(markdown.indexOf('## Core set: citation accuracy'), markdown.indexOf('## Core set: token budget check'));
+  assert.match(citation, /\| dev \| 2500 \| n\/a \| 4\/4 \(100%\) \| 6\/6 \(100%\) \| 6\/6 \(100%\) \| 7\/7 \(100%\) \|/);
+  // Heldout here holds only FX-2 (unsupported, so not pooled into this table) and FX-3 (engine
+  // failure); FX-2's own citation results are checked per variant below.
+  for (const split of ['dev']) {
+    for (const budget of [800, 2500, 6000]) {
+      const row = citation.match(new RegExp(`\\| ${split} \\| ${budget} \\| n/a \\|([^\\n]*)`));
+      assert.ok(row, `${split} ${budget}`);
+      const cells = row[1].split('|').map((cell) => cell.trim()).filter(Boolean);
+      assert.equal(cells.length, 4, `${split} ${budget}: B, C, C0, E`);
+      for (const cell of cells) assert.match(cell, /^(\d+)\/\1 \(100%\)$/, `${split} ${budget}: ${cell}`);
+    }
+  }
+  assert.match(citation, /No citation violations\./);
+  assert.doesNotMatch(markdown, /blocks_in_order/);
   assert.match(markdown, /## Core set: token budget check\n\nPacked results checked: 30; over budget \(estimated or re-measured\): 0\./);
   for (const score of scores) {
     for (const variants of score.variants?.values() ?? []) {
@@ -225,8 +239,21 @@ test('eval:score: core and supplementary are reported separately; unsupported ta
         if (variant === 'A') assert.equal(m.citation, undefined);
         else if (variant === 'B' || variant === 'E') assert.equal(m.citation?.violations.length, 0, `${score.task.id} ${variant}`);
         else assert.ok(m.citation?.violations.every((v) => v.reason === 'blocks_in_order'), `${score.task.id} ${variant}`);
+        if (variant !== 'A') {
+          // Every variant's passages are verbatim spans of the page, C and C0 included.
+          assert.deepEqual(m.citation?.violations, [], `${score.task.id} ${variant}`);
+          assert.equal(m.citation?.verbatim, m.citation?.checked, `${score.task.id} ${variant}`);
+        }
       }
     }
+  }
+  // FX-1 and FX-2 (the two tasks whose C/C0 passages used to span a heading) were checked.
+  for (const id of ['FX-1', 'FX-2']) {
+    const checked = scores
+      .filter((s) => s.task.id === id && s.task.set !== 'supplementary')
+      .flatMap((s) => [...(s.variants?.values() ?? [])])
+      .flatMap((variants) => (['C', 'C0'] as Variant[]).map((v) => variants.get(v)?.citation?.checked ?? 0));
+    assert.ok(checked.length > 0 && checked.every((n) => n > 0), `${id}: ${checked}`);
   }
 });
 

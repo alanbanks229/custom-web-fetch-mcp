@@ -25,6 +25,15 @@ export interface Chunk {
   readonly headingPath: readonly string[]; // e.g. ["fs", "fs.readFile"]
   readonly text: string; // passage body, without the heading path
   readonly kind: ChunkKind;
+  /**
+   * true when this passage does not continue the previous one (`index - 1`) contiguously in the
+   * source: something other than whitespace lies between them (a heading line, which goes to the
+   * heading path and not into a passage) or the seam is text the chunker made up (a split fence is
+   * re-wrapped in its fence lines, a split table repeats its header). Evidence selection never
+   * merges a detached passage into its predecessor, because the joined text would not be a
+   * verbatim span of the page. Absent or false: contiguous (only whitespace between).
+   */
+  readonly detached?: boolean;
 }
 
 export interface ScoredChunk {
@@ -44,6 +53,13 @@ export interface ChunkOptions {
 interface Passage {
   readonly path: readonly string[];
   text: string;
+  readonly detached: boolean;
+}
+
+interface Piece {
+  readonly text: string;
+  /** The seam before this piece is synthetic (repeated table header, re-wrapped fence). */
+  readonly detached: boolean;
 }
 
 export function chunkDocument(
@@ -58,9 +74,15 @@ export function chunkDocument(
   // path when the result stays within MAX. Paths are compared by reference: a new heading always
   // creates a new array, so two sections with the same title are never merged. Returns false once
   // the passage limit is reached.
-  const emit = (path: readonly string[], raw: string): boolean => {
+  //
+  // `gap` records that source text other than whitespace (a heading line) was consumed since the
+  // last passage, so the next new passage is detached from it (see Chunk.detached).
+  let gap = false;
+  const emit = (path: readonly string[], raw: string, syntheticSeam = false): boolean => {
     const text = raw.trim();
     if (!text) return true;
+    const detached = gap || syntheticSeam;
+    gap = false;
     const last = passages.at(-1);
     if (
       last &&
@@ -77,7 +99,7 @@ export function chunkDocument(
       return false;
     }
 
-    passages.push({ path, text });
+    passages.push({ path, text, detached });
     return true;
   };
 
@@ -98,6 +120,7 @@ export function chunkDocument(
     let start = 0;
     while (start < lines.length && isAtxHeading(lines[start])) {
       if (!flush()) break outer; // flush first, so the passage keeps the previous path
+      gap = true; // the heading line lies between the previous passage and the next one
       stack = nextStack(stack, lines[start]);
       path = stack.map((entry) => entry.text);
       start += 1;
@@ -109,7 +132,7 @@ export function chunkDocument(
     if (body.length > CHUNK_MAX_CHARS) {
       if (!flush()) break;
       for (const piece of splitBlock(body)) {
-        if (!emit(path, piece)) break outer;
+        if (!emit(path, piece.text, piece.detached)) break outer;
       }
       continue;
     }
@@ -130,7 +153,8 @@ export function chunkDocument(
       index,
       headingPath: passage.path,
       text: passage.text,
-      kind: options.kind ?? kindOf(passage.text)
+      kind: options.kind ?? kindOf(passage.text),
+      detached: passage.detached
     })
   );
   return { chunks, truncated };
@@ -240,12 +264,22 @@ function kindOf(text: string): 'prose' | 'code' | 'table' {
 
 // ── Splitting an oversized block (first rule that applies) ─────────────────────────────────────
 
-function splitBlock(text: string): string[] {
+/** Pieces of a fence or table split: every seam between them is synthetic. */
+function rewrapped(pieces: readonly string[]): Piece[] {
+  return pieces.map((text, i) => ({ text, detached: i > 0 }));
+}
+
+/** Pieces cut from the original text at whitespace: every seam is verbatim. */
+function cut(pieces: readonly string[]): Piece[] {
+  return pieces.map((text) => ({ text, detached: false }));
+}
+
+function splitBlock(text: string): Piece[] {
   const lines = text.split('\n');
-  if (isSingleFence(lines)) return splitFence(lines);
-  if (isTableStart(lines)) return splitTable(lines);
+  if (isSingleFence(lines)) return rewrapped(splitFence(lines));
+  if (isTableStart(lines)) return rewrapped(splitTable(lines));
   if (lines.length > 1) return splitLines(lines);
-  return splitLongLine(text);
+  return cut(splitLongLine(text));
 }
 
 function isSingleFence(lines: readonly string[]): boolean {
@@ -307,7 +341,7 @@ interface Unit {
  * continuation lines, so a list is split between items. A fence longer than the target is split
  * by the fence rule, a line longer than the target by the long-line rule.
  */
-function splitLines(lines: readonly string[]): string[] {
+function splitLines(lines: readonly string[]): Piece[] {
   const units: Unit[] = [];
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
@@ -329,11 +363,11 @@ function splitLines(lines: readonly string[]): string[] {
     else units.push({ lines: [line], fence: false, item: false });
   }
 
-  const pieces: string[] = [];
+  const pieces: Piece[] = [];
   let group: string[] = [];
   let length = 0;
   const flushGroup = () => {
-    if (group.length > 0) pieces.push(group.join('\n'));
+    if (group.length > 0) pieces.push({ text: group.join('\n'), detached: false });
     group = [];
     length = 0;
   };
@@ -352,7 +386,7 @@ function splitLines(lines: readonly string[]): string[] {
 
     if (unit.fence) {
       flushGroup();
-      pieces.push(...(isSingleFence(unit.lines) ? splitFence(unit.lines) : [text]));
+      pieces.push(...(isSingleFence(unit.lines) ? rewrapped(splitFence(unit.lines)) : cut([text])));
       continue;
     }
 
@@ -363,7 +397,7 @@ function splitLines(lines: readonly string[]): string[] {
       }
 
       flushGroup();
-      pieces.push(...splitLongLine(line));
+      pieces.push(...cut(splitLongLine(line)));
     }
   }
 

@@ -280,3 +280,76 @@ test('chunker: chunking the largest golden Markdown fixture takes under 20 ms', 
   assert.ok(chunks.length > 0);
   assert.ok(elapsed < 20, `${largest.name}: ${elapsed.toFixed(2)} ms`);
 });
+
+/** Two consecutive passages joined the way evidence selection merges them (a blank line). */
+const joined = (a: Chunk, b: Chunk) => `${a.text}\n\n${b.text}`;
+
+test('chunker: detached marks a passage that follows a heading line, not one that only follows whitespace', () => {
+  const para = (name: string) => `Paragraph for ${name}, long enough to stand alone as a passage of more than eighty characters.`;
+  const long = sentences(14); // ~850 characters: two of them never fit one 900-character passage
+  const markdown = ['# One', long, long.replace(/Sentence/g, 'Clause'), '## Two', para('two'), '# #', para('closed')].join('\n\n');
+  const { chunks } = chunkDocument(markdown, 0);
+  assert.deepEqual(
+    chunks.map((c) => [c.headingPath, c.detached]),
+    [
+      [['One'], true], // the document's first heading lies before it
+      [['One'], false], // only a blank line between it and the previous passage
+      [['One', 'Two'], true], // "## Two"
+      [[], true] // an empty heading closes the sections; its line still lies between
+    ]
+  );
+
+  // Contiguous neighbours join into a verbatim span of the page; detached ones would not.
+  const page = normalise(markdown);
+  for (let i = 1; i < chunks.length; i += 1) {
+    assert.equal(page.includes(normalise(joined(chunks[i - 1], chunks[i]))), !chunks[i].detached, `passages ${i - 1} and ${i}`);
+  }
+});
+
+test('chunker: detached marks the synthetic seams of split fences and tables, not of split lines or sentences', () => {
+  const codeLines = Array.from({ length: 150 }, (_, i) => `  const value${String(i).padStart(3, '0')} = compute(${i}, "x");`);
+  const code = ['```ts', ...codeLines, '```'].join('\n');
+  const fence = chunkDocument(`Intro paragraph for the code sample, long enough to stay on its own as a passage here.\n\n${code}\n\nClosing paragraph after the code sample, long enough to stay on its own as a passage too.`, 0).chunks;
+  assert.ok(fence.length >= 4);
+  // Intro → first fence piece: verbatim seam; between fence pieces: re-wrapped; last piece → closing: verbatim.
+  assert.deepEqual(
+    fence.map((c) => c.detached),
+    fence.map((c, i) => c.kind === 'code' && fence[i - 1]?.kind === 'code')
+  );
+
+  const header = '| Name | Type | Description |';
+  const separator = '|:-----|------|------------:|';
+  const rows = Array.from({ length: 60 }, (_, i) => `| field${i} | string | The value of field number ${i} in the record |`);
+  const table = chunkDocument([header, separator, ...rows].join('\n'), 0).chunks;
+  assert.ok(table.length >= 3);
+  assert.deepEqual(table.map((c) => c.detached), table.map((_, i) => i > 0), 'each later piece repeats the header');
+
+  const items = Array.from({ length: 50 }, (_, i) => `- Item ${i} is a single line of text describing an option.`).join('\n');
+  const list = chunkDocument(items, 0).chunks;
+  assert.ok(list.length >= 3);
+  assert.ok(list.every((c) => c.detached === false), 'a list split between items is contiguous');
+  for (let i = 1; i < list.length; i += 1) assert.ok(normalise(items).includes(normalise(joined(list[i - 1], list[i]))));
+
+  const line = sentences(40);
+  const prose = chunkDocument(line, 0).chunks;
+  assert.ok(prose.length >= 2);
+  assert.ok(prose.every((c) => c.detached === false), 'a line split at sentence ends is contiguous');
+  for (let i = 1; i < prose.length; i += 1) assert.ok(line.includes(normalise(joined(prose[i - 1], prose[i]))));
+});
+
+test('chunker: in the fixtures every non-detached passage joins its predecessor into a verbatim span of the page', () => {
+  for (const name of ['chunk-headings.md', 'chunk-mixed.md']) {
+    const markdown = fixture(name);
+    const page = normalise(markdown);
+    const { chunks } = chunkDocument(markdown, 0);
+    for (let i = 1; i < chunks.length; i += 1) {
+      if (chunks[i].detached) continue;
+      assert.ok(page.includes(normalise(joined(chunks[i - 1], chunks[i]))), `${name}: passages ${i - 1} and ${i}`);
+    }
+
+    // Every heading-path change is a detached passage (a heading line lies between).
+    for (let i = 1; i < chunks.length; i += 1) {
+      if (chunks[i].headingPath !== chunks[i - 1].headingPath) assert.equal(chunks[i].detached, true, `${name}: passage ${i}`);
+    }
+  }
+});
