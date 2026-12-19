@@ -32,6 +32,14 @@ export interface Chunk {
    * re-wrapped in its fence lines, a split table repeats its header). Evidence selection never
    * merges a detached passage into its predecessor, because the joined text would not be a
    * verbatim span of the page. Absent or false: contiguous (only whitespace between).
+   *
+   * Known limitation (chunk text, not merging): a piece of a split fence or table is itself not a
+   * verbatim span of the page. Each fence piece carries both fence lines (the first piece gains a
+   * closing fence, later ones an opening fence), each later table piece repeats the header and
+   * separator rows, a short last piece can be joined to the previous one by the short-passage
+   * merge in `emit`, and an unclosed fence at the end of the document gains a closing fence. The
+   * pieces stay self-contained on purpose (they are ranked and shown alone); merging adds no
+   * violation of its own (test/search-evidence.test.ts).
    */
   readonly detached?: boolean;
 }

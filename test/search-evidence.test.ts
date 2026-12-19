@@ -199,3 +199,52 @@ test('evidence: every passage selected from a chunked page is a verbatim span of
     for (const passage of selected) assert.ok(!passage.text.includes('#'), 'no heading line inside a passage');
   }
 });
+
+test('evidence: merging never makes a passage non-verbatim, also next to split fences and tables', () => {
+  // A split fence or table piece is not itself a verbatim span of the page (re-wrapped fence
+  // lines, repeated header rows: chunk text, out of scope here). Merging must add no violation of
+  // its own: a selected passage is verbatim exactly when every chunk merged into it is.
+  const para = (n: number) => `Paragraph ${n}: ${distinct(18)}.`;
+  const code = ['```js', ...Array.from({ length: 80 }, (_, i) => `const v${i} = ${distinct(2).replace(' ', '_')};`), '```'].join('\n');
+  const header = '| Name | Value |';
+  const separator = '|---|---|';
+  const rows = Array.from({ length: 60 }, (_, i) => `| r${i} | ${distinct(3)} |`);
+  const sentences = Array.from({ length: 14 }, () => `${distinct(12)}.`).join(' ');
+  const markdown = [
+    '# Page',
+    ...[1, 2, 3].map(para),
+    code,
+    ...[4, 5].map(para),
+    '## Table',
+    [header, separator, ...rows].join('\n'),
+    para(6),
+    '## Prose',
+    sentences,
+    ...[7, 8, 9, 10, 11, 12].map(para)
+  ].join('\n\n');
+  const { chunks } = chunkDocument(markdown, 0);
+  const page = normalise(markdown);
+  const verbatim = (text: string) => page.includes(normalise(text));
+  assert.ok(chunks.some((c) => c.kind === 'code' && c.detached), 'the fence is split');
+  assert.ok(chunks.some((c) => c.kind === 'table' && c.detached), 'the table is split');
+
+  const ranked = chunks.map((chunk) => ({ chunk, score: 1 }));
+  const selected = selectEvidence(ranked, { pool: chunks.length, budgetTokens: BIG, eligible: everything });
+  let merged = 0;
+  for (const passage of selected) {
+    // The chunks merged into this passage: consecutive from firstIndex, joined by a blank line.
+    const members: Chunk[] = [];
+    for (let i = passage.firstIndex; i < chunks.length; i += 1) {
+      members.push(chunks[i]);
+      if (members.map((c) => c.text).join('\n\n') === passage.text) break;
+    }
+
+    assert.equal(members.map((c) => c.text).join('\n\n'), passage.text, `passage ${passage.firstIndex} is a run of chunks`);
+    if (members.length > 1) merged += 1;
+    assert.equal(verbatim(passage.text), members.every((c) => verbatim(c.text)), `passage ${passage.firstIndex}`);
+    // A passage built only from prose (no fence or table piece) is always verbatim.
+    if (members.every((c) => c.kind === 'prose')) assert.ok(verbatim(passage.text), `prose passage ${passage.firstIndex}`);
+  }
+
+  assert.ok(merged >= 2, `contiguous neighbours were merged (${merged})`);
+});
