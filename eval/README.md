@@ -51,7 +51,22 @@ Each category has one `dev` task (the `-1` task, fixed rule; SD-1 was already us
 3. Set `labelStatus: "frozen"` and commit `M4-T5: freeze evaluation labels`.
 4. Only then run `eval:score`. Any later label change is listed with its reason and every variant is re-scored.
 
-Optional fields: `answerMode`, `answerAtSnapshot`, `validOn`, `timeSensitive`, `sourceTask` (source only), `minHosts`, `senses`/`minSenses` (ambiguous queries), `expectNoAnswer` and `criteria` (judged by hand or in M7-T2).
+Optional fields: `answerMode`, `answerAtSnapshot`, `validOn`, `timeSensitive`, `sourceTask` (source only), `navigational` (success is reaching the source; no answer patterns), `minHosts`, `senses`/`minSenses` (ambiguous queries), `expectNoAnswer` and `criteria` (judged by hand or in M7-T2), `unsupportedOn` (arms `searxng`, `exa`, `combined` with no engine for the category: reported as "unsupported", not as a failure or a success), and the rubric fields `facets`, `sides`, `sourceMix`, `windowDays` (see Supplementary set).
+
+### Core labels frozen (2026-12-19)
+
+All 48 core tasks are `frozen`. Owner-approved changes to the draft labels:
+
+- PE-1, PE-2, SR-2, CS-2: kept as drafted (PE-1 accepts old and new Node behaviour; CS-2 needs both halves).
+- GH-3: `navigational: true`; success is reaching `github.com/modelcontextprotocol/typescript-sdk`, no answer pattern.
+- RN-1: answer recorded, `validOn` 2026-12-19: the latest flight is Flight 15 (2026-11-13; Ship 42 caught by the tower, Booster 22 offshore splashdown). Both the flight and its outcome must appear (`answerMode: "all"`). Flight 16 is scheduled no earlier than 2026-12-20 21:00 UTC; a snapshot taken after it launches makes this answer stale.
+- RN-3: rubric scoring (no answer pattern): facets for at least two dated releases with their labs, `sourceMix` of lab announcement domains, `windowDays` 7.
+- RN-1, RN-2, RN-3: `unsupportedOn: ["searxng"]` (SearXNG has no news engine).
+- SR-3: `expectSources` accepts any host of the paper: the DOI (dl.acm.org, doi.org), the author copy (cormack.uwaterloo.ca, plg.uwaterloo.ca/~gvcormac) and its Semantic Scholar id. The broad `dl.acm.org` and `semanticscholar.org` entries were replaced by these paper-specific ones.
+- NF-2: `github.com/valkey-io/valkey` added (`valkey.conf`: "default is 6379", `port 6379`).
+- `reviewFlag` removed (review done); `labelCheck` kept as the audit trail.
+
+No task was removed. Any later change is listed here with its reason, and every variant is re-scored.
 
 ## Retention
 
