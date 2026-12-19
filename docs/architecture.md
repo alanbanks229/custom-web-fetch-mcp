@@ -66,6 +66,7 @@ Fetching (both tools):
 - every redirect target goes through both checks before it's followed; `web_fetch` and `web_download` share the same checks
 - unread response bodies are cancelled so a slow upstream can't hold a connection open
 - timeouts and size caps are enforced; a per-request timeout can only shorten the server's
+- `web_fetch` and `web_search` page reads honour robots.txt (RFC 9309, `RESPECT_ROBOTS_TXT`, default on) for the first URL and every redirect hop. robots.txt is fetched through the same guarded path and cached per origin (24 h; 5 min when unreachable, which disallows everything). A file with more than 10,000 rules (or 1,000 wildcard rules) for this server also disallows everything. A refusal is `ACCESS_DENIED` with `details: "robots_txt"`; in `web_search` the source keeps its search-engine snippet with `failure: "robots_disallowed"`. `web_download` does not check robots.txt.
 
 Downloads, additionally:
 

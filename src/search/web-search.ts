@@ -381,6 +381,8 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
     if (passages?.allZero) notes.push(NOTES.noPassageMatched());
     else if (pagesRead === 0 && (passages?.passages ?? 0) === 0 && reading.target > 0) notes.push(NOTES.noPageRead());
     if (reading.retrieval?.stoppedBy === 'window') notes.push(NOTES.retrievalCutShort());
+    const failures = [...(reading.retrieval?.failures ?? []), ...reading.selector.cachedFailures];
+    if (failures.some((entry) => entry.failure === 'robots_disallowed')) notes.push(NOTES.robotsSkipped());
   }
 
   const sentDiffers = run.queriesSent.length > 1 || run.queriesSent[0] !== input.query;

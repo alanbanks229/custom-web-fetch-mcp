@@ -61,7 +61,13 @@ export type WebFetchService = (request: WebFetchRequest) => Promise<WebFetchResu
 export function createWebFetchService(
   config: Pick<
     AppConfig,
-    'requestTimeoutMs' | 'maxFetchBytes' | 'maxRedirects' | 'userAgent' | 'defaultOutputChars' | 'maxOutputChars'
+    | 'requestTimeoutMs'
+    | 'maxFetchBytes'
+    | 'maxRedirects'
+    | 'userAgent'
+    | 'respectRobotsTxt'
+    | 'defaultOutputChars'
+    | 'maxOutputChars'
   >,
   logger: Logger,
   options: WebFetchServiceOptions = {}

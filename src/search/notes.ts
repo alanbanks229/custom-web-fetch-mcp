@@ -8,6 +8,8 @@ export const NOTES = {
   envelopeShortened: () => 'Echoed request fields were shortened to fit the budget.',
   noPassageMatched: () => 'No passage matched the query terms; showing the opening of each page.',
   noPageRead: () => 'No page could be read. Evidence is search-engine snippets only, which are short and may be out of date.',
+  robotsSkipped: () =>
+    "Some pages were not read because the site's robots.txt disallows automated fetching; their search-engine snippets are kept.",
   retrievalCutShort: () => 'The deadline cut page reading short; some pages were not read.',
   fewResults: () => 'Few results. Consider alternateQueries with different wording.',
   noResultsGenuine: () => 'No results from any search engine for this query.',

@@ -18,6 +18,8 @@ export interface AppConfig {
   readonly defaultOutputChars: number;
   readonly maxOutputChars: number;
   readonly userAgent: string;
+  /** Honour robots.txt (RFC 9309) for web_fetch and web_search page reads. Absent means true. */
+  readonly respectRobotsTxt?: boolean;
   readonly rateLimitWindowMs: number;
   readonly rateLimitMax: number;
   readonly apiKey: string | undefined;
@@ -52,6 +54,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     defaultOutputChars: parseNumber(env.DEFAULT_OUTPUT_CHARS, 15_000, 'DEFAULT_OUTPUT_CHARS'),
     maxOutputChars: parseNumber(env.MAX_OUTPUT_CHARS, 50_000, 'MAX_OUTPUT_CHARS'),
     userAgent: env.USER_AGENT?.trim() || 'web-fetch-mcp/1.0',
+    respectRobotsTxt: parseBoolean(env.RESPECT_ROBOTS_TXT, true, 'RESPECT_ROBOTS_TXT'),
     rateLimitWindowMs: parseNumber(env.RATE_LIMIT_WINDOW_MS, 60_000, 'RATE_LIMIT_WINDOW_MS'),
     rateLimitMax: parseNumber(env.RATE_LIMIT_MAX, 60, 'RATE_LIMIT_MAX'),
     apiKey: emptyToUndefined(env.API_KEY),
@@ -138,6 +141,23 @@ function parseNumber(value: string | undefined, fallback: number, name: string):
   }
 
   return parsed;
+}
+
+function parseBoolean(value: string | undefined, fallback: boolean, name: string): boolean {
+  const normalized = value?.trim().toLowerCase();
+  if (!normalized) {
+    return fallback;
+  }
+
+  if (normalized === 'true') {
+    return true;
+  }
+
+  if (normalized === 'false') {
+    return false;
+  }
+
+  throw new Error(`Environment variable ${name} must be true or false`);
 }
 
 function parseLogLevel(value: string | undefined): LogLevel {
