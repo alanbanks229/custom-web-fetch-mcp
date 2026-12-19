@@ -3,9 +3,12 @@ import { randomUUID } from 'node:crypto';
 import type { AppConfig } from '../config.js';
 import { WebFetchError, type WebFetchErrorType } from '../services/errors.js';
 import { createDocumentService, type DocumentService, type RetrievedDocument } from '../services/document.js';
-import { tokenizeMarkdownBlocks } from '../services/web-fetch.js';
 import type { Logger } from '../utils/logger.js';
-import { estimateTokens, resolveBudget, type SearchMode } from './budget.js';
+import { fillEstimate, measure, packResult, resolveBudget, shrinkEnvelope, type PackItem, type PackSource, type SearchMode } from './budget.js';
+import { chunkDocument, type Chunk } from './chunker.js';
+import { EVIDENCE_POOL_BALANCED, EVIDENCE_POOL_DEEP, selectEvidence, type SelectedPassage } from './evidence.js';
+import { rankLexical, type LexicalDoc } from './lexical.js';
+import { buildShortlist, createLexicalReranker, SHORTLIST_BALANCED, SHORTLIST_DEEP, type Reranker } from './reranker.js';
 import { createSelector, queryTerms, rankCandidates, type CandidatePolicy, type RankedCandidate, type Selector } from './candidates.js';
 import type { EnabledSearchConfig } from './config.js';
 import type { ProviderDiagnosticsOutput, WebSearchInput, WebSearchResult, WebSearchSource } from './contract.js';
@@ -18,10 +21,13 @@ import {
   createSearchLimits,
   LimitBusyError,
   PAGE_BODY_MAX_BYTES,
+  PASSAGES_PER_SEARCH,
   PROCESS_RATE_KEY,
   PROVIDER_REQUESTS_IN_FLIGHT,
+  RERANK_STAGE_TIMEOUT_MS,
   resolveModeProfiles,
   SEARCH_SLOT_WAIT_MS,
+  type Deadline,
   type ModeProfile,
   type ModeProfileOverride,
   type SearchLimits,
@@ -49,13 +55,13 @@ import {
 
 /**
  * Orchestrator (docs/web-search/02-architecture.md#orchestrator-srcsearchweb-searchts).
- * Until M3-T4 every mode runs the discovery path: ranked links and snippets, no pages read.
+ * Discovery lists ranked links with snippets; balanced and deep read pages, rank their passages
+ * (chunker → BM25 → reranker → evidence selection) and pack them to the budget.
  */
 
 const MAX_UNRESPONSIVE_LISTED = 8;
 const SOURCE_SNIPPET_CHARS = 300;
 const DEFAULT_MAX_RESULTS = 10;
-const ENVELOPE_SHARE = 0.4;
 const ENGINE_NAME_CHARS = 32;
 const SOURCE_TITLE_CHARS = 300;
 
@@ -132,6 +138,8 @@ export interface WebSearchServiceDeps {
   readonly modeProfile?: ModeProfileOverride;
   /** Page reading (balanced, deep). Without it nothing is fetched (unit tests of other stages). */
   readonly documents?: { readonly service: DocumentService; readonly requestTimeoutMs: number; readonly maxFetchBytes: number };
+  /** Second ranking stage (default: lexical, which keeps the BM25 order). M5 adds the neural one. */
+  readonly reranker?: Reranker;
 }
 
 export function createWebSearchService(deps: WebSearchServiceDeps): WebSearchService {
@@ -298,18 +306,20 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
     excludeDomains,
     policy: deps.candidatePolicy
   });
-  // Stage timings, kept for later logging (M3-T4).
+  // Stage timings for the "Search completed" log.
   const trace = { providerMs: Date.now() - providerStarted, fetchMs: 0, convertMs: 0, retrievalMs: 0 };
 
   // Balanced and deep: read pages (05 — Page selection, Page retrieval).
   let reading: Reading | undefined;
   if (mode !== 'discovery') {
     const pagesWanted = input.maxPages ?? call.profile.pages;
-    const selector = createSelector(ranked, {
-      diversity: includeDomains.length === 0,
-      queryTerms: queryTerms(planned.queries[0]),
-      ...(mode === 'balanced' ? { excerptAware: { freshness: Boolean(input.freshness) } } : {})
-    });
+    const { selector, order: selectedOrder } = recordingSelector(
+      createSelector(ranked, {
+        diversity: includeDomains.length === 0,
+        queryTerms: queryTerms(planned.queries[0]),
+        ...(mode === 'balanced' ? { excerptAware: { freshness: Boolean(input.freshness) } } : {})
+      })
+    );
     let retrieval: RetrievalResult | undefined;
     if (deps.documents && ranked.length > 0) {
       retrieval = await retrievePages({
@@ -333,7 +343,23 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
       throw new SearchToolError('ABORTED', 'The search was cancelled.', true);
     }
 
-    reading = { selector, retrieval, target: Math.min(pagesWanted, selector.eligible) };
+    reading = { selector, retrieval, target: Math.min(pagesWanted, selector.eligible), selectedOrder };
+  }
+
+  // Passage ranking (05 — Chunking, Lexical ranking, Neural reranking, Evidence selection).
+  let passages: PassageRanking | undefined;
+  if (reading) {
+    passages = await rankPassages(reading, ranked, {
+      queries: planned.queries,
+      mode,
+      limit: budget.limit,
+      reranker: deps.reranker ?? createLexicalReranker(),
+      deadline,
+      signal
+    });
+    if (context.signal.aborted) {
+      throw new SearchToolError('ABORTED', 'The search was cancelled.', true);
+    }
   }
 
   const notes = [...budget.notes, ...run.notes];
@@ -345,8 +371,8 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
   }
   const pagesRead = reading?.retrieval?.pages.length ?? 0;
   if (reading && ranked.length > 0) {
-    if (pagesRead > 0) notes.push(NOTES.passageRankingUnavailable());
-    else if (reading.target > 0) notes.push(NOTES.noPageRead());
+    if (passages?.allZero) notes.push(NOTES.noPassageMatched());
+    else if (pagesRead === 0 && (passages?.passages ?? 0) === 0 && reading.target > 0) notes.push(NOTES.noPageRead());
     if (reading.retrieval?.stoppedBy === 'window') notes.push(NOTES.retrievalCutShort());
   }
 
@@ -369,7 +395,8 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
     sources: [],
     evidence: [],
     diagnostics: {
-      ranking: 'none',
+      ranking: passages?.ranking ?? 'none',
+      ...(passages?.fallback ? { rerankerFallback: passages.fallback } : {}),
       engines: {
         unresponsive: run.unresponsive
           .slice(0, MAX_UNRESPONSIVE_LISTED)
@@ -384,9 +411,11 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
   };
 
   const maxResults = input.maxResults ?? DEFAULT_MAX_RESULTS;
+  const packStarted = Date.now();
   const result = reading
-    ? packReading(base, ranked, reading, maxResults, budget.limit)
+    ? packReading(base, ranked, reading, passages, maxResults, budget.limit)
     : packDiscovery(base, ranked, maxResults, budget.limit);
+  const packMs = Date.now() - packStarted;
 
   deps.logger.info('Search completed', {
     requestId: toolCallId,
@@ -400,10 +429,15 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
     ms: {
       total: result.diagnostics.elapsedMs,
       provider: trace.providerMs,
-      ...(reading ? { fetch: trace.fetchMs, convert: trace.convertMs, retrieval: trace.retrievalMs } : {})
+      ...(reading ? { fetch: trace.fetchMs, convert: trace.convertMs, retrieval: trace.retrievalMs } : {}),
+      ...(passages ? { chunk: passages.ms.chunk, lexical: passages.ms.lexical, rerank: passages.ms.rerank } : {}),
+      pack: packMs
     },
     ...(reading?.retrieval
       ? { pages: { attempted: reading.retrieval.attempted, read: pagesRead, stoppedBy: reading.retrieval.stoppedBy } }
+      : {}),
+    ...(passages
+      ? { passages: passages.passages, selected: passages.selected.length, evidence: result.evidence.length, omitted: result.budget.omittedPassages }
       : {}),
     budget: { limit: result.budget.limit, estimated: result.budget.estimated },
     enginesUnresponsive: result.diagnostics.engines.unresponsive
@@ -418,30 +452,136 @@ interface Reading {
   readonly retrieval?: RetrievalResult;
   /** min(maxPages, fetchable candidates): the number of pages a complete read means. */
   readonly target: number;
+  /** The order in which the selector offered candidates (dedupe key → 0, 1, …). */
+  readonly selectedOrder: ReadonlyMap<string, number>;
 }
 
-type Evidence = WebSearchResult['evidence'][number];
-
-interface PackEntry {
-  readonly order: number;
-  readonly source: WebSearchSource; // `id` is a temporary id until renumbering
-  readonly evidence?: Evidence;
-  /** Listed instead of `source` when its snippet evidence was left out: the source keeps its snippet. */
-  readonly fallback?: WebSearchSource;
+/** Records the order of `next()` calls: "the page that was selected earlier" breaks ranking ties. */
+function recordingSelector(selector: Selector): { selector: Selector; order: Map<string, number> } {
+  const order = new Map<string, number>();
+  return {
+    order,
+    selector: {
+      excerptOnly: selector.excerptOnly,
+      cachedFailures: selector.cachedFailures,
+      eligible: selector.eligible,
+      next() {
+        const candidate = selector.next();
+        if (candidate && !order.has(candidate.key)) order.set(candidate.key, order.size);
+        return candidate;
+      }
+    }
+  };
 }
 
-/** Share of the budget given to interim evidence (page openings), split equally between sources. */
-const INTERIM_EVIDENCE_SHARE = 0.85;
+/** A document whose passages are ranked: a read page, or a candidate's provider excerpts. */
+interface PassageSource {
+  readonly sourceIndex: number;
+  readonly candidate: RankedCandidate;
+  readonly document?: RetrievedDocument; // absent for provider excerpts
+  readonly truncated: boolean; // cut by the per-document or per-search passage limit
+}
+
+interface PassageRanking {
+  readonly sources: readonly PassageSource[];
+  readonly passages: number;
+  readonly selected: readonly SelectedPassage[];
+  readonly ranking: 'lexical' | 'neural' | 'none';
+  readonly fallback?: string;
+  readonly allZero: boolean;
+  readonly ms: { readonly chunk: number; readonly lexical: number; readonly rerank: number };
+}
 
 /**
- * Balanced and deep output until passage ranking exists (M4): read pages give their opening blocks
- * as interim evidence; with no page read, search snippets are the evidence (04 — Partial success).
- * Packing follows 05 — Token budget and packing, steps 1–5.
+ * Balanced and deep after retrieval (M4-T4): chunk every read page (and provider excerpts) up to
+ * 3,000 passages → BM25 → shortlist → reranker → reranked shortlist + the rest in BM25 order →
+ * evidence selection.
+ */
+async function rankPassages(
+  reading: Reading,
+  ranked: readonly RankedCandidate[],
+  args: {
+    readonly queries: readonly string[];
+    readonly mode: SearchMode;
+    readonly limit: number;
+    readonly reranker: Reranker;
+    readonly deadline: Deadline;
+    readonly signal: AbortSignal;
+  }
+): Promise<PassageRanking> {
+  const rankOf = new Map(ranked.map((candidate, index) => [candidate.key, index]));
+  const selectionOrder = (candidate: RankedCandidate) => reading.selectedOrder.get(candidate.key) ?? ranked.length + (rankOf.get(candidate.key) ?? 0);
+  const pages = [...(reading.retrieval?.pages ?? [])].sort((a, b) => selectionOrder(a.candidate) - selectionOrder(b.candidate));
+
+  const chunkStarted = Date.now();
+  const inputs: { candidate: RankedCandidate; document?: RetrievedDocument; markdown: string; title: string }[] = [
+    ...pages.map(({ candidate, document }) => ({ candidate, document, markdown: document.markdown, title: candidate.title || document.title || '' })),
+    ...reading.selector.excerptOnly.map((candidate) => ({ candidate, markdown: (candidate.excerpts ?? []).join('\n\n'), title: candidate.title }))
+  ];
+  const sources: PassageSource[] = [];
+  const docs: LexicalDoc[] = [];
+  for (const [sourceIndex, entry] of inputs.entries()) {
+    const room = PASSAGES_PER_SEARCH - docs.length;
+    const { chunks, truncated } =
+      room > 0 ? chunkDocument(entry.markdown, sourceIndex, entry.document ? {} : { kind: 'provider_excerpt' }) : { chunks: [], truncated: true };
+    const kept = chunks.slice(0, Math.max(0, room));
+    for (const chunk of kept) docs.push({ chunk, title: entry.title });
+    sources.push({ sourceIndex, candidate: entry.candidate, document: entry.document, truncated: truncated || kept.length < chunks.length });
+  }
+  const chunkMs = Date.now() - chunkStarted;
+
+  if (docs.length === 0) {
+    return { sources, passages: 0, selected: [], ranking: 'none', allZero: false, ms: { chunk: chunkMs, lexical: 0, rerank: 0 } };
+  }
+
+  const lexicalStarted = Date.now();
+  const lexical = rankLexical(args.queries, docs);
+  const lexicalMs = Date.now() - lexicalStarted;
+  const pool = args.mode === 'deep' ? EVIDENCE_POOL_DEEP : EVIDENCE_POOL_BALANCED;
+
+  if (lexical.allZero) {
+    // No passage matched any query term: the lead passages are returned and are the eligible ones.
+    const selected = selectEvidence(lexical.ranked, { pool, budgetTokens: args.limit, eligible: () => true });
+    return { sources, passages: docs.length, selected, ranking: 'lexical', allZero: true, ms: { chunk: chunkMs, lexical: lexicalMs, rerank: 0 } };
+  }
+
+  const rerankStarted = Date.now();
+  const fetched = new Set(sources.filter((source) => source.document).map((source) => source.sourceIndex));
+  const { shortlist, rest } = buildShortlist(lexical.ranked, args.mode === 'deep' ? SHORTLIST_DEEP : SHORTLIST_BALANCED, (i) => fetched.has(i));
+  const outcome = await args.reranker.rerank(args.queries[0], shortlist, {
+    signal: args.signal,
+    deadlineMs: Math.max(0, Math.min(RERANK_STAGE_TIMEOUT_MS, args.deadline.remaining()))
+  });
+  const rerankMs = Date.now() - rerankStarted;
+
+  // Eligibility (05 — Evidence selection): lexical → BM25 score above zero; neural → every
+  // shortlist passage (the model scored them), the rest by the lexical rule.
+  const bm25 = new Map(lexical.ranked.map((scored) => [scored.chunk, scored.score]));
+  const inShortlist = new Set(shortlist.map((scored) => scored.chunk));
+  const eligible = (chunk: Chunk) => (bm25.get(chunk) ?? 0) > 0 || (outcome.ranking === 'neural' && inShortlist.has(chunk));
+  const selected = selectEvidence([...outcome.ranked, ...rest], { pool, budgetTokens: args.limit, eligible });
+  return {
+    sources,
+    passages: docs.length,
+    selected,
+    ranking: outcome.ranking,
+    ...(outcome.fallback && outcome.fallback !== 'not_configured' ? { fallback: outcome.fallback } : {}),
+    allZero: false,
+    ms: { chunk: chunkMs, lexical: lexicalMs, rerank: rerankMs }
+  };
+}
+
+const HEADING_LEVELS_SHOWN = 3;
+
+/**
+ * Balanced and deep output: ranked passages as evidence, or, when nothing could be read, the
+ * search snippets (04 — Partial success). Packing follows 05 — Token budget and packing.
  */
 export function packReading(
   base: WebSearchResult,
   ranked: readonly RankedCandidate[],
   reading: Reading,
+  passages: PassageRanking | undefined,
   maxResults: number,
   limit: number
 ): WebSearchResult {
@@ -450,191 +590,106 @@ export function packReading(
     [...items].sort((a, b) => (rankOf.get(a.candidate.key) ?? 0) - (rankOf.get(b.candidate.key) ?? 0));
 
   const retrieval = reading.retrieval;
-  const read = byRank(retrieval?.pages ?? []);
+  const passageSources = passages?.sources ?? [];
   const duplicates = byRank(retrieval?.duplicates ?? []);
-  const excerptOnly = reading.selector.excerptOnly.map((candidate) => ({ candidate }));
   const allFailures = [...(retrieval?.failures ?? []), ...reading.selector.cachedFailures];
   const failed = byRank(allFailures.filter((f) => f.failure !== 'not_attempted'));
   const notAttempted = byRank(allFailures.filter((f) => f.failure === 'not_attempted'));
-  const listed = new Set([...read, ...duplicates, ...excerptOnly, ...failed, ...notAttempted].map((item) => item.candidate.key));
+  const listed = new Set([...passageSources, ...duplicates, ...failed, ...notAttempted].map((item) => item.candidate.key));
   const rest = ranked.filter((candidate) => !listed.has(candidate.key));
 
-  // Temporary ids in final order: read pages, duplicates, provider excerpts, failures, never started, the rest.
+  // Temporary ids: passage sources, duplicates, failures, never started, the rest.
   const tempId = new Map<string, string>();
-  const ordered = [...read, ...duplicates, ...excerptOnly, ...failed, ...notAttempted].map((item) => item.candidate);
-  [...ordered, ...rest].forEach((candidate, index) => tempId.set(candidate.key, `S${index + 1}`));
+  [...passageSources.map((s) => s.candidate), ...duplicates.map((d) => d.candidate), ...failed.map((f) => f.candidate), ...notAttempted.map((n) => n.candidate), ...rest].forEach(
+    (candidate, index) => tempId.set(candidate.key, `S${index + 1}`)
+  );
   const idOf = (candidate: RankedCandidate) => tempId.get(candidate.key) as string;
 
-  const entries: PackEntry[] = [];
-  const evidenceSources = read.length + excerptOnly.length;
-  const shareTokens = evidenceSources > 0 ? Math.floor((INTERIM_EVIDENCE_SHARE * limit) / evidenceSources) : 0;
-  let rank = 0;
-
-  for (const { candidate, document } of read) {
-    const opening = openingText(document.markdown, shareTokens);
-    entries.push({
-      order: entries.length,
-      source: fetchedSource(candidate, document, idOf(candidate)),
-      ...(opening.text
-        ? {
-            evidence: {
-              source: idOf(candidate),
-              id: `${idOf(candidate)}.p0`,
-              kind: 'page_passage' as const,
-              text: opening.text,
-              rank: (rank += 1),
-              ...(opening.truncated ? { truncated: true } : {})
-            }
-          }
-        : {})
-    });
+  const sources = new Map<string, PackSource>();
+  const both = (source: WebSearchSource): PackSource => ({ withEvidence: source, alone: source });
+  for (const { candidate, document, truncated } of passageSources) {
+    const source: WebSearchSource = document
+      ? fetchedSource(candidate, document, idOf(candidate))
+      : {
+          id: idOf(candidate),
+          title: candidate.title,
+          url: candidate.url,
+          retrieval: 'provider_excerpt',
+          ...(candidate.retrievedAt ? { retrievedAt: candidate.retrievedAt } : {}),
+          ...(candidate.publishedAt ? { publishedAt: candidate.publishedAt, publishedSource: 'search_engine' as const } : {}),
+          engines: [...candidate.engines]
+        };
+    sources.set(idOf(candidate), both(truncated ? { ...source, truncated: true } : source));
   }
 
   for (const { candidate, document, of } of duplicates) {
-    entries.push({ order: entries.length, source: { ...fetchedSource(candidate, document, idOf(candidate)), duplicateOf: idOf(of) } });
+    sources.set(idOf(candidate), both({ ...fetchedSource(candidate, document, idOf(candidate)), duplicateOf: idOf(of) }));
   }
 
-  for (const { candidate } of excerptOnly) {
-    const opening = openingText((candidate.excerpts ?? []).join('\n\n'), shareTokens);
-    entries.push({
-      order: entries.length,
-      source: {
-        id: idOf(candidate),
-        title: candidate.title,
-        url: candidate.url,
-        retrieval: 'provider_excerpt',
-        ...(candidate.retrievedAt ? { retrievedAt: candidate.retrievedAt } : {}),
-        ...(candidate.publishedAt ? { publishedAt: candidate.publishedAt, publishedSource: 'search_engine' as const } : {}),
-        engines: [...candidate.engines]
-      },
-      ...(opening.text
-        ? {
-            evidence: {
-              source: idOf(candidate),
-              id: `${idOf(candidate)}.e0`,
-              kind: 'provider_excerpt' as const,
-              text: opening.text,
-              rank: (rank += 1),
-              ...(opening.truncated ? { truncated: true } : {})
-            }
-          }
-        : {})
-    });
-  }
-
-  // With no page read, search snippets become the evidence (and are then not repeated on the source).
-  const snippetEvidence = read.length === 0;
+  const unreadState = (candidate: RankedCandidate, retrievalState: 'failed' | 'snippet_only', failure?: string): WebSearchSource => ({
+    ...toSource(candidate, 0),
+    id: idOf(candidate),
+    retrieval: retrievalState,
+    ...(failure ? { failure } : {})
+  });
   const unread = [
-    ...failed.map(({ candidate, failure }) => ({ candidate, retrieval: 'failed' as const, failure })),
-    ...notAttempted.map(({ candidate }) => ({ candidate, retrieval: 'snippet_only' as const, failure: 'not_attempted' })),
-    ...rest.map((candidate) => ({
-      candidate,
-      retrieval: 'snippet_only' as const,
-      failure: candidate.fetchable ? undefined : 'unsupported_type'
-    }))
+    ...failed.map(({ candidate, failure }) => ({ candidate, source: unreadState(candidate, 'failed', failure) })),
+    ...notAttempted.map(({ candidate }) => ({ candidate, source: unreadState(candidate, 'snippet_only', 'not_attempted') })),
+    ...rest.map((candidate) => ({ candidate, source: unreadState(candidate, 'snippet_only', candidate.fetchable ? undefined : 'unsupported_type') }))
   ];
-  for (const { candidate, retrieval: state, failure } of unread) {
-    const source = toSource(candidate, 0);
+
+  // With no page read and no passage, search snippets become the evidence (and are then not
+  // repeated on the source; a source whose snippet evidence is left out keeps its snippet).
+  const snippetEvidence = (passages?.passages ?? 0) === 0 && (retrieval?.pages.length ?? 0) === 0;
+  const items: PackItem[] = [];
+  let snippetRank = 0;
+  for (const { candidate, source } of unread) {
     const { snippet, ...withoutSnippet } = source;
-    const asEvidence = snippetEvidence && Boolean(snippet);
-    entries.push({
-      order: entries.length,
-      source: {
-        ...(asEvidence ? withoutSnippet : source),
-        id: idOf(candidate),
-        retrieval: state,
-        ...(failure ? { failure } : {})
+    if (snippetEvidence && snippet) {
+      sources.set(idOf(candidate), { withEvidence: withoutSnippet, alone: source });
+      items.push({
+        evidence: { source: idOf(candidate), id: `${idOf(candidate)}.snippet`, kind: 'search_snippet', text: snippet, rank: (snippetRank += 1) },
+        order: 0
+      });
+    } else {
+      sources.set(idOf(candidate), both(source));
+    }
+  }
+
+  for (const passage of passages?.selected ?? []) {
+    const owner = passageSources[passage.sourceIndex];
+    const id = idOf(owner.candidate);
+    const heading = passage.headingPath.slice(-HEADING_LEVELS_SHOWN).join(' > ');
+    const corroboratedBy = passage.corroboratedBy.map((index) => idOf(passageSources[index].candidate));
+    items.push({
+      evidence: {
+        source: id,
+        id: `${id}.${owner.document ? 'p' : 'e'}${passage.firstIndex}`,
+        kind: owner.document ? 'page_passage' : 'provider_excerpt',
+        ...(heading ? { heading } : {}),
+        text: passage.text,
+        rank: passage.rank,
+        ...(corroboratedBy.length ? { corroboratedBy } : {})
       },
-      ...(asEvidence && snippet
-        ? {
-            fallback: { ...source, id: idOf(candidate), retrieval: state, ...(failure ? { failure } : {}) },
-            evidence: {
-              source: idOf(candidate),
-              id: `${idOf(candidate)}.snippet`,
-              kind: 'search_snippet' as const,
-              text: snippet,
-              rank: (rank += 1)
-            }
-          }
-        : {})
+      order: passage.firstIndex
     });
   }
 
-  const result: WebSearchResult = structuredClone(base);
-  result.diagnostics.counts.pagesAttempted = retrieval?.attempted ?? 0;
-  result.diagnostics.counts.pagesFetched = read.length;
-  result.diagnostics.counts.passages = entries.filter((e) => e.evidence && e.evidence.kind !== 'search_snippet').length;
-  result.budget.estimated = limit; // measured with the field's own digits from the start (step 5)
-  shrinkEnvelope(result, limit); // step 1
+  // Step 4 order: passage sources without evidence, duplicates, failed reads, then the unread
+  // candidates in rank order.
+  const unreadByRank = [...notAttempted.map((n) => n.candidate), ...rest].sort((a, b) => (rankOf.get(a.key) ?? 0) - (rankOf.get(b.key) ?? 0));
+  const extras = [
+    ...passageSources.map((s) => s.candidate),
+    ...duplicates.map((d) => d.candidate),
+    ...failed.map((f) => f.candidate),
+    ...unreadByRank
+  ].map(idOf);
 
-  // Steps 2–3: evidence in rank order; each brings its source. A passage is never cut, except the first.
-  const added: PackEntry[] = [];
-  const addSource = (entry: PackEntry) => {
-    result.sources.push(entry.source);
-    added.push(entry);
-  };
-  const removeLast = () => {
-    const entry = added.pop() as PackEntry;
-    result.sources.splice(result.sources.indexOf(entry.source), 1);
-  };
-  let omitted = 0;
-  for (const entry of entries.filter((e) => e.evidence).sort((a, b) => (a.evidence as Evidence).rank - (b.evidence as Evidence).rank)) {
-    const evidence = entry.evidence as Evidence;
-    addSource(entry);
-    result.evidence.push(evidence);
-    if (measure(result) <= limit) continue;
-
-    result.evidence.pop();
-    if (result.evidence.length === 0) {
-      const shortened = shortenToFit(result, evidence, limit);
-      if (shortened) {
-        result.evidence.push(shortened);
-        continue;
-      }
-    }
-    removeLast();
-    omitted += 1;
-  }
-
-  // Step 4: sources without evidence, in order, until the budget or maxResults is reached.
-  for (const entry of entries) {
-    if (added.includes(entry)) continue;
-    if (result.sources.length >= maxResults) break;
-    const listedSource = entry.fallback ?? entry.source;
-    result.sources.push(listedSource);
-    added.push({ ...entry, source: listedSource });
-    if (measure(result) > limit) {
-      removeLast();
-      break;
-    }
-  }
-
-  // As in discovery: a caller with a tiny budget still gets one link (without its snippet, then with a shorter title).
-  if (result.sources.length === 0 && entries.length > 0) {
-    const { snippet: _snippet, ...bare } = entries[0].source;
-    result.sources.push(bare);
-    if (measure(result) > limit) result.sources[0] = { ...bare, title: cut(bare.title, 80) };
-  }
-
-  renumber(result);
-  result.budget.omittedPassages = omitted;
-
-  // Step 5: exact estimate; drop the last-added item while over.
-  while (true) {
-    result.diagnostics.counts.sourcesWithEvidence = new Set(result.evidence.map((e) => e.source)).size;
-    result.budget.estimated = limit;
-    result.budget.estimated = measure(result);
-    if (measure(result) <= limit || result.sources.length === 0) break;
-    if (result.evidence.length > 0) {
-      result.evidence.pop();
-      result.budget.omittedPassages += 1;
-    } else {
-      result.sources.pop();
-    }
-    renumber(result);
-  }
-
-  return result;
+  const envelope: WebSearchResult = structuredClone(base);
+  envelope.diagnostics.counts.pagesAttempted = retrieval?.attempted ?? 0;
+  envelope.diagnostics.counts.pagesFetched = retrieval?.pages.length ?? 0;
+  envelope.diagnostics.counts.passages = passages?.passages ?? 0;
+  return packResult({ envelope, limit, maxResults, sources, items, extras });
 }
 
 function fetchedSource(candidate: RankedCandidate, document: RetrievedDocument, id: string): WebSearchSource {
@@ -657,75 +712,6 @@ function fetchedSource(candidate: RankedCandidate, document: RetrievedDocument, 
     engines: [...candidate.engines],
     ...(document.truncated ? { truncated: true } : {})
   };
-}
-
-/** The opening blocks of `markdown` that fit in `shareTokens`; the first block is cut only if it alone is too long. */
-export function openingText(markdown: string, shareTokens: number): { text: string; truncated: boolean } {
-  const fits = (text: string) => estimateTokens(JSON.stringify(text)) <= shareTokens;
-  const blocks = tokenizeMarkdownBlocks(markdown)
-    .map((block) => block.trim())
-    .filter(Boolean);
-  let text = '';
-  for (const block of blocks) {
-    const next = text ? `${text}\n\n${block}` : block;
-    if (!fits(next)) break;
-    text = next;
-  }
-  if (text || blocks.length === 0) return { text, truncated: false };
-
-  const cutText = cutToFit(blocks[0], fits);
-  return { text: cutText, truncated: cutText.length > 0 };
-}
-
-/** Longest prefix of `text` that fits: at a line boundary if possible, else at a character boundary. */
-function cutToFit(text: string, fits: (text: string) => boolean): string {
-  const lines = text.split('\n');
-  let kept = '';
-  for (const line of lines) {
-    const next = kept ? `${kept}\n${line}` : line;
-    if (!fits(next)) break;
-    kept = next;
-  }
-  if (kept) return kept;
-
-  const chars = [...lines[0]];
-  let low = 0;
-  let high = chars.length;
-  while (low < high) {
-    const mid = Math.ceil((low + high) / 2);
-    if (fits(chars.slice(0, mid).join(''))) low = mid;
-    else high = mid - 1;
-  }
-  return chars.slice(0, low).join('');
-}
-
-/** Step 3's exception: the first passage is shortened to fit. Undefined if nothing useful fits. */
-function shortenToFit(result: WebSearchResult, evidence: Evidence, limit: number): Evidence | undefined {
-  const fits = (text: string) => {
-    result.evidence.push({ ...evidence, text, truncated: true });
-    const ok = measure(result) <= limit;
-    result.evidence.pop();
-    return ok;
-  };
-  const text = cutToFit(evidence.text, fits);
-  return text ? { ...evidence, text, truncated: true } : undefined;
-}
-
-/** Sources in list order become S1, S2, …; evidence follows its source (grouped by source). */
-function renumber(result: WebSearchResult): void {
-  const mapping = new Map<string, string>();
-  result.sources.forEach((source, index) => mapping.set(source.id, `S${index + 1}`));
-  result.sources = result.sources.map((source) => {
-    const { duplicateOf, ...rest } = source;
-    const target = duplicateOf ? mapping.get(duplicateOf) : undefined;
-    return { ...rest, id: mapping.get(source.id) as string, ...(target ? { duplicateOf: target } : {}) };
-  });
-  result.evidence = result.evidence
-    .map((evidence) => {
-      const id = mapping.get(evidence.source) as string;
-      return { ...evidence, source: id, id: `${id}${evidence.id.slice(evidence.id.indexOf('.'))}` };
-    })
-    .sort((a, b) => Number(a.source.slice(1)) - Number(b.source.slice(1)) || a.rank - b.rank);
 }
 
 /** Steps 1, 4 and 5 of the packing procedure (05) for discovery output. */
@@ -759,9 +745,7 @@ export function packDiscovery(
 
   // Step 5: fill `estimated` (measured with the field holding `limit`), assert, drop the last source if needed.
   while (true) {
-    result.budget.estimated = limit;
-    const estimated = measure(result);
-    result.budget.estimated = estimated;
+    fillEstimate(result, limit);
     if (measure(result) <= limit || result.sources.length === 0) {
       break;
     }
@@ -770,49 +754,6 @@ export function packDiscovery(
   }
 
   return result;
-}
-
-function measure(result: WebSearchResult): number {
-  return estimateTokens(JSON.stringify(result));
-}
-
-function shrinkEnvelope(result: WebSearchResult, limit: number): void {
-  const fits = () => measure(result) <= ENVELOPE_SHARE * limit;
-  if (fits()) {
-    return;
-  }
-
-  const steps: Array<() => void> = [
-    () => delete result.applied.excludeDomains,
-    () => delete result.applied.includeDomains,
-    () => delete result.applied.queries,
-    () => {
-      result.diagnostics.engines.unresponsive = result.diagnostics.engines.unresponsive.slice(0, 3);
-    },
-    () => {
-      result.diagnostics.notes = result.diagnostics.notes.slice(0, 3);
-    },
-    () => {
-      if (result.query.length > 120) result.query = `${result.query.slice(0, 120)}…`;
-    },
-    // Beyond the plan's list, so that the envelope stays small for any valid input:
-    () => {
-      result.diagnostics.engines.unresponsive = result.diagnostics.engines.unresponsive.slice(0, 1);
-    },
-    () => {
-      result.diagnostics.notes = result.diagnostics.notes.slice(0, 2);
-    },
-    () => {
-      if (result.query.length > 61) result.query = `${result.query.slice(0, 60)}…`;
-    }
-  ];
-
-  for (const step of steps) {
-    step();
-    if (fits()) break;
-  }
-
-  result.diagnostics.notes.push(NOTES.envelopeShortened());
 }
 
 function toSource(candidate: RankedCandidate, index: number): WebSearchSource {

@@ -358,7 +358,7 @@ const QUERY = 'kubernetes readiness probe vs liveness probe';
 const ctx = (signal = new AbortController().signal) => ({ signal, clientIp: '127.0.0.1' });
 const tokens = (result: WebSearchResult) => estimateTokens(JSON.stringify(result));
 
-test('search: 2 failed then replaced out of 5 → status ok, failures listed, interim evidence and note', async () => {
+test('search: 2 failed then replaced out of 5 → status ok, failures listed, ranked evidence', async () => {
   await withSite(async (site) => {
     const urls = [
       site.set('a.fixture.example', '/ok', { kind: 'ok', publishedAt: '2026-11-02T10:00:00Z' }),
@@ -376,8 +376,8 @@ test('search: 2 failed then replaced out of 5 → status ok, failures listed, in
     assert.equal(result.status, 'ok');
     assert.equal(result.diagnostics.counts.pagesFetched, 5);
     assert.equal(result.diagnostics.counts.pagesAttempted, 7);
-    assert.equal(result.diagnostics.ranking, 'none');
-    assert.ok(result.diagnostics.notes.includes('Passage ranking is not available in this build; showing the opening of each page.'));
+    assert.equal(result.diagnostics.ranking, 'lexical');
+    assert.deepEqual(result.diagnostics.notes, [], 'no interim or fallback note');
     assert.ok(!result.diagnostics.notes.some((n) => /Page reading is not available/.test(n)));
 
     const fetched = result.sources.filter((s) => s.retrieval === 'fetched');
@@ -394,9 +394,13 @@ test('search: 2 failed then replaced out of 5 → status ok, failures listed, in
     assert.deepEqual(failed.map((s) => s.failure), ['http_403', 'thin_content']);
     assert.ok(failed.every((s) => s.snippet));
 
-    assert.equal(result.evidence.length, 5);
-    assert.ok(result.evidence.every((e) => e.kind === 'page_passage' && e.id === `${e.source}.p0`));
-    assert.deepEqual(result.evidence.map((e) => e.rank), [1, 2, 3, 4, 5]);
+    // The five fixture pages are near-identical: one passage is kept, the others corroborate it.
+    assert.equal(result.diagnostics.counts.passages, 5);
+    assert.deepEqual(
+      result.evidence.map((e) => [e.id, e.kind, e.rank, e.corroboratedBy]),
+      [['S1.p0', 'page_passage', 1, ['S2', 'S3', 'S4', 'S5']]]
+    );
+    assert.equal(result.diagnostics.counts.sourcesWithEvidence, 1);
     assert.ok(tokens(result) <= result.budget.limit);
     assert.equal(result.budget.estimated, tokens(result));
   });
@@ -427,9 +431,11 @@ test('search: balanced skips candidates whose provider excerpts suffice; deep fe
     const urls = ['a', 'b', 'c'].map((h) => site.set(`${h}.fixture.example`, '/ok', { kind: 'ok' }));
     const cands = urls.map((url, i) => candidate(url, i, { excerpts: [long], provider: 'exa' }));
     const balanced = await serviceFor(site, cands)(webSearchInputSchema.parse({ query: QUERY }), ctx());
-    assert.deepEqual(balanced.sources.map((s) => s.retrieval), ['fetched', 'provider_excerpt', 'provider_excerpt']);
+    // Sources are numbered by their best passage rank, so excerpt sources may come first.
+    assert.deepEqual(balanced.sources.map((s) => s.retrieval).sort(), ['fetched', 'provider_excerpt', 'provider_excerpt']);
     assert.equal(balanced.status, 'ok');
-    assert.ok(balanced.evidence.some((e) => e.kind === 'provider_excerpt' && e.source === 'S2'));
+    const excerptSources = balanced.sources.filter((s) => s.retrieval === 'provider_excerpt').map((s) => s.id);
+    assert.ok(balanced.evidence.some((e) => e.kind === 'provider_excerpt' && excerptSources.includes(e.source) && /^S\d+\.e\d+$/.test(e.id)));
     assert.equal(site.hits.length, 1, 'only the top-ranked page was fetched');
 
     const deep = await serviceFor(site, cands)(webSearchInputSchema.parse({ query: QUERY, mode: 'deep' }), ctx());
