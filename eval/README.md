@@ -68,6 +68,12 @@ All 48 core tasks are `frozen`. Owner-approved changes to the draft labels:
 
 No task was removed. Any later change is listed here with its reason, and every variant is re-scored.
 
+Post-freeze label fixes (2026-12-19, review, before any run scored these tasks):
+
+- RN-1: the outcome pattern matched earlier booster catches and splashdowns and forward-looking text, so with `answerMode: "all"` a Flight 15 preview plus any old catch passed. It now needs Ship 42 / Booster 22, or a ship (not booster) caught in past tense. The flight pattern also accepts "fifteenth".
+- SR-3: `expectSources` adds the Google Research page (`research.google/pubs/pub36196` and the slug URL it redirects to) and legacy ACM `citation.cfm?id=1572114` URLs.
+- X-CO-2 `hn-thread`: `N points by user` (HN item format) instead of any "N comments". X-CM-2 `separated`: `team Blind` and first-person interview reports at Anthropic instead of bare "Blind" and "my experience".
+
 ## Supplementary set
 
 `eval/tasks-supplementary.jsonl`: 24 rubric-scored tasks (`set: "supplementary"`, ids `X-`), six categories of four: exploratory (`X-EX`), community opinion (`X-CO`), adoption (`X-AD`), comparison (`X-CP`), current information (`X-CU`), company (`X-CM`). `X-*-1` is `dev`, the other three `heldout`. Labels written from primary sources before any run and frozen 2026-12-19. Reported separately from core, never pooled. `loadTasks()` still loads core only; `loadTasks({ set: "supplementary" | "all" })` loads the rest (ids must be unique across both files).
