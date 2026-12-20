@@ -380,7 +380,12 @@ const text = '# Probes\\n\\nReadiness probes tell the load balancer when a conta
 const { chunks } = chunkDocument(text, 0, {});
 const lexical = rankLexical(['readiness probe'], chunks.map((chunk) => ({ chunk, title: 'Probes' })), {});
 const reranker = createNeuralReranker({ modelDir: ${JSON.stringify(MODEL_DIR)}, logger: { debug() {}, info() {}, warn() {}, error() {} } });
-const outcome = await reranker.rerank('readiness probe', lexical.ranked, { signal: new AbortController().signal, deadlineMs: 60000 });
+let outcome;
+try {
+  outcome = await reranker.rerank('readiness probe', lexical.ranked, { signal: new AbortController().signal, deadlineMs: 60000 });
+} catch (error) {
+  outcome = { ranking: 'unavailable', fallback: error?.reason ?? 'error' };
+}
 console.log(JSON.stringify({ ranking: outcome.ranking, fallback: outcome.fallback ?? null, contacted }));
 process.exit(0);
 `
