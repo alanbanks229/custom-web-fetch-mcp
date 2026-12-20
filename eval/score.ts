@@ -423,6 +423,8 @@ export interface VariantMetrics {
   readonly budgetCheck?: BudgetCheck;
   /** D only: what the neural reranker did (absent when no reranker ran). */
   readonly rerank?: RerankSummary;
+  /** D only, tasks with answer patterns: C's answer-bearing passages that D does not present (see `answerPassagesLost`). */
+  readonly answerPassagesLostVsC?: number;
 }
 
 /** The ranked passage list a variant presents: evidence by rank (A: the listed sources' title and snippet). */
@@ -434,6 +436,23 @@ export function rankedTexts(result: WebSearchResult, variant: Variant): { texts:
   const urlOf = new Map(result.sources.map((source) => [source.id, source.url]));
   const evidence = result.evidence.map((item, index) => ({ item, index })).sort((a, b) => a.item.rank - b.item.rank || a.index - b.index);
   return { texts: evidence.map(({ item }) => item.text), urls: evidence.map(({ item }) => urlOf.get(item.source) ?? '') };
+}
+
+const normaliseSpace = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+/**
+ * Per-passage reading of the M5-T3 loss criterion: how many of `base`'s answer-bearing passages
+ * `other` does not present. Texts are compared whitespace normalised, across sources. A passage
+ * counts as presented when one of `other`'s passages contains it, or when an answer-bearing passage
+ * of `other` is part of it (evidence selection joins neighbouring chunks, so the same answer can
+ * arrive as a shorter span of the same text).
+ */
+export function answerPassagesLost(baseTexts: readonly string[], otherTexts: readonly string[], patterns: readonly RegExp[]): number {
+  const other = otherTexts.map((text) => ({ text: normaliseSpace(text), answer: isAnswerBearing(text, patterns) }));
+  return baseTexts.filter((text) => isAnswerBearing(text, patterns)).filter((text) => {
+    const needle = normaliseSpace(text);
+    return !other.some((candidate) => candidate.text.includes(needle) || (candidate.answer && needle.includes(candidate.text)));
+  }).length;
 }
 
 export function variantMetrics(task: EvalTask, result: WebSearchResult, variant: Variant, asOf: Date): VariantMetrics {
@@ -550,14 +569,20 @@ export async function scoreTask(
 
   const readUrls = (replay.reading?.retrieval?.pages ?? []).flatMap(({ candidate, document }) => [candidate.url, document.finalUrl]);
   const variants = new Map<number, Map<Variant, VariantMetrics>>();
+  const patterns = compilePatterns(task.answerPatterns);
   for (const budget of budgets) {
     const perVariant = new Map<Variant, VariantMetrics>();
+    let cTexts: string[] | undefined;
     for (const variant of variantsFor(neural)) {
       const { result, rerank } = await buildVariantWithRerank(replay, variant, budget, { neural });
+      if (variant === 'C') cTexts = rankedTexts(result, variant).texts;
+      const lostVsC =
+        variant === NEURAL_VARIANT && cTexts && patterns.length > 0 ? answerPassagesLost(cTexts, rankedTexts(result, variant).texts, patterns) : undefined;
       perVariant.set(variant, {
         ...variantMetrics(task, result, variant, asOf),
         ...variantExtras(task, replay, result, variant, budget, asOf),
-        ...(variant === NEURAL_VARIANT && rerank ? { rerank } : {})
+        ...(variant === NEURAL_VARIANT && rerank ? { rerank } : {}),
+        ...(lostVsC !== undefined ? { answerPassagesLostVsC: lostVsC } : {})
       });
     }
     variants.set(budget, perVariant);
@@ -1037,6 +1062,8 @@ export interface PairTask {
   readonly otherRr: number;
   readonly baseHas: boolean;
   readonly otherHas: boolean;
+  /** Base's answer-bearing passages that `other` does not present (only for C against D; else 0). */
+  readonly passagesLost: number;
   /** `win`: `other` ranks the first answer-bearing passage higher (a passage beats none). */
   readonly outcome: PairOutcome;
 }
@@ -1049,8 +1076,10 @@ export interface PairComparison {
   readonly ties: number;
   readonly mrrBase: number;
   readonly mrrOther: number;
-  /** Tasks whose packed result was answer-bearing with `base` and not with `other`. */
+  /** Tasks whose packed result was answer-bearing with `base` and not with `other` (per-task reading). */
   readonly lost: readonly string[];
+  /** Tasks where `other` drops at least one answer-bearing passage that `base` presented (per-passage reading; C against D only). */
+  readonly passageLost: readonly string[];
   readonly gained: readonly string[];
 }
 
@@ -1078,6 +1107,7 @@ export function comparePair(scores: readonly TaskScore[], budget: number, base: 
       otherRr: o.rr,
       baseHas: b.hasAnswer === true,
       otherHas: o.hasAnswer === true,
+      passagesLost: base === 'C' ? (o.answerPassagesLostVsC ?? 0) : 0,
       outcome: or < br ? 'win' : or > br ? 'loss' : 'tie'
     });
   }
@@ -1090,6 +1120,7 @@ export function comparePair(scores: readonly TaskScore[], budget: number, base: 
     mrrBase: mean(tasks.map((t) => t.baseRr)),
     mrrOther: mean(tasks.map((t) => t.otherRr)),
     lost: tasks.filter((t) => t.baseHas && !t.otherHas).map((t) => t.id),
+    passageLost: tasks.filter((t) => t.passagesLost > 0).map((t) => t.id),
     gained: tasks.filter((t) => !t.baseHas && t.otherHas).map((t) => t.id)
   };
 }
@@ -1099,7 +1130,11 @@ export interface NeuralQualityVerdict {
   readonly perBudget: readonly PairComparison[];
   readonly netOk: boolean;
   readonly mrrOk: boolean;
+  /** Per-task reading of the loss criterion: at most `maxLostPerBudget` tasks lose their answer, at every budget. */
   readonly lostOk: boolean;
+  /** Per-passage (literal) reading: at most `maxLostPerBudget` tasks drop an answer-bearing passage C had, at every budget. */
+  readonly passageLostOk: boolean;
+  /** Every sub-criterion, the loss criterion under both readings. */
   readonly pass: boolean;
 }
 
@@ -1110,7 +1145,8 @@ export function neuralQuality(scores: readonly TaskScore[], budgets: readonly nu
   const netOk = gate.wins - gate.losses >= NEURAL_GATE.netWins;
   const mrrOk = gate.mrrOther - gate.mrrBase >= NEURAL_GATE.mrrGain - 1e-9;
   const lostOk = perBudget.every((c) => c.lost.length <= NEURAL_GATE.maxLostPerBudget);
-  return { gate, perBudget, netOk, mrrOk, lostOk, pass: netOk && mrrOk && lostOk };
+  const passageLostOk = perBudget.every((c) => c.passageLost.length <= NEURAL_GATE.maxLostPerBudget);
+  return { gate, perBudget, netOk, mrrOk, lostOk, passageLostOk, pass: netOk && mrrOk && lostOk && passageLostOk };
 }
 
 const signed = (value: number, digits = 2) => (Number.isNaN(value) ? '–' : `${value >= 0 ? '+' : ''}${value.toFixed(digits)}`);
@@ -1146,7 +1182,7 @@ function renderNeuralCore(args: RenderArgs): string {
   out.push(
     '## Variant D vs C (M5-T3 quality)',
     '',
-    `Tasks with answer patterns, engine failures excluded (unsupported tasks stay in, marked). Win: D ranks the first answer-bearing passage higher than C (a passage beats none); loss: lower; tie: same rank or neither has one. MRR over the same tasks. Lost: the packed result is answer-bearing with C and not with D. Quality passes at budget ${gateBudget} when wins − losses ≥ ${NEURAL_GATE.netWins} and MRR(D) − MRR(C) ≥ ${NEURAL_GATE.mrrGain}, and at no budget more than ${NEURAL_GATE.maxLostPerBudget} task is lost.`,
+    `Tasks with answer patterns, engine failures excluded (unsupported tasks stay in, marked). Win: D ranks the first answer-bearing passage higher than C (a passage beats none); loss: lower; tie: same rank or neither has one. MRR over the same tasks. Lost, per task: the packed result is answer-bearing with C and not with D. Lost, per passage: D does not present one of C's answer-bearing passages (whitespace normalised: no D passage contains it, and no answer-bearing D passage is part of it), even if D presents other answer-bearing passages. Quality passes at budget ${gateBudget} when wins − losses ≥ ${NEURAL_GATE.netWins} and MRR(D) − MRR(C) ≥ ${NEURAL_GATE.mrrGain}, and at no budget more than ${NEURAL_GATE.maxLostPerBudget} task is lost; the verdict requires the loss limit under both readings.`,
     ''
   );
   for (const s of splits) {
@@ -1155,7 +1191,7 @@ function renderNeuralCore(args: RenderArgs): string {
     out.push(`### ${s}`, '');
     out.push(
       table(
-        ['Budget', 'Scorable', 'D wins', 'D losses', 'Ties', 'Net', 'MRR C', 'MRR D', 'Δ MRR', 'Lost (C had, D not)', 'Gained'],
+        ['Budget', 'Scorable', 'D wins', 'D losses', 'Ties', 'Net', 'MRR C', 'MRR D', 'Δ MRR', 'Lost, per task (C had, D not)', 'Lost, per passage (tasks)', 'Gained'],
         verdict.perBudget.map((c) => [
           c.budget,
           c.tasks.length,
@@ -1167,11 +1203,12 @@ function renderNeuralCore(args: RenderArgs): string {
           fmt(c.mrrOther, 3),
           signed(c.mrrOther - c.mrrBase, 3),
           c.lost.length ? `${c.lost.length} (${c.lost.join(', ')})` : '0',
+          c.passageLost.length ? `${c.passageLost.length} (${c.passageLost.map((id) => `${id}: ${c.tasks.find((t) => t.id === id)?.passagesLost}`).join(', ')})` : '0',
           c.gained.length ? `${c.gained.length} (${c.gained.join(', ')})` : '0'
         ])
       ),
       '',
-      `Quality criterion (${s}): net wins ${verdict.gate.wins - verdict.gate.losses} ≥ ${NEURAL_GATE.netWins}: ${verdict.netOk ? 'yes' : 'no'}; Δ MRR ${signed(verdict.gate.mrrOther - verdict.gate.mrrBase, 3)} ≥ ${NEURAL_GATE.mrrGain}: ${verdict.mrrOk ? 'yes' : 'no'}; lost ≤ ${NEURAL_GATE.maxLostPerBudget} at every budget: ${verdict.lostOk ? 'yes' : 'no'} → **${verdict.pass ? 'pass' : 'fail'}**.`,
+      `Quality criterion (${s}): net wins ${verdict.gate.wins - verdict.gate.losses} ≥ ${NEURAL_GATE.netWins}: ${verdict.netOk ? 'yes' : 'no'}; Δ MRR ${signed(verdict.gate.mrrOther - verdict.gate.mrrBase, 3)} ≥ ${NEURAL_GATE.mrrGain}: ${verdict.mrrOk ? 'yes' : 'no'}; lost ≤ ${NEURAL_GATE.maxLostPerBudget} at every budget, per task: ${verdict.lostOk ? 'yes' : 'no'}; per passage: ${verdict.passageLostOk ? 'yes' : 'no'} → **${verdict.pass ? 'pass' : 'fail'}**${verdict.netOk && verdict.mrrOk && verdict.lostOk && !verdict.passageLostOk ? ' (pass under the per-task reading only)' : ''}.`,
       ''
     );
 

@@ -523,6 +523,13 @@ export interface PerfSummary {
   readonly rerankP95Warm: number;
   readonly addedPeakRssMb: number;
   readonly addedPeakRssBy: Record<string, number>;
+  /**
+   * Gate figure: p99 stall over every neural rerank window (cold, warm and concurrency runs pooled by
+   * sample count). The criterion names no run, so the cold windows, where the first rerank loads
+   * the model, count.
+   */
+  readonly rerankLoopP99: number;
+  readonly rerankLoopP99By: Record<RunKind, number>;
   readonly rerankLoopP99Warm: number;
 }
 
@@ -536,11 +543,19 @@ export function summarise(results: readonly ChildResult[]): PerfSummary {
     concurrency: peak('concurrency', 'neural') - peak('concurrency', 'lexical'),
     cold: peak('cold', 'neural') - peak('cold', 'lexical')
   };
+  const neuralWindows = (kind?: RunKind) => results.filter((r) => r.reranker === 'neural' && (!kind || r.kind === kind)).flatMap((r) => r.rerankWindows);
+  const rerankLoopP99By: Record<RunKind, number> = {
+    warm: pooledLoopStats(neuralWindows('warm')).p99,
+    cold: pooledLoopStats(neuralWindows('cold')).p99,
+    concurrency: pooledLoopStats(neuralWindows('concurrency')).p99
+  };
   return {
     rerankP95Warm: percentile(rerankWarm, 95),
     addedPeakRssMb: Math.max(...Object.values(addedPeakRssBy)),
     addedPeakRssBy,
-    rerankLoopP99Warm: pooledLoopStats(warmNeural.rerankWindows).p99
+    rerankLoopP99: pooledLoopStats(neuralWindows()).p99,
+    rerankLoopP99By,
+    rerankLoopP99Warm: rerankLoopP99By.warm
   };
 }
 
@@ -568,7 +583,12 @@ function renderPerf(results: readonly ChildResult[], meta: { snapshot: string; t
           `${fmt(summary.addedPeakRssMb, 1)} MB (warm ${fmt(summary.addedPeakRssBy.warm, 1)}, concurrency ${fmt(summary.addedPeakRssBy.concurrency, 1)}, cold ${fmt(summary.addedPeakRssBy.cold, 1)})`,
           summary.addedPeakRssMb <= 250 ? 'pass' : 'fail'
         ],
-        ['p99 event-loop stall during reranking, warm, neural', '≤ 50 ms', `${fmt(summary.rerankLoopP99Warm, 1)} ms`, summary.rerankLoopP99Warm <= 50 ? 'pass' : 'fail']
+        [
+          'p99 event-loop stall attributable to reranking, neural (every rerank window: cold, warm and concurrency pooled)',
+          '≤ 50 ms',
+          `${fmt(summary.rerankLoopP99, 1)} ms (warm ${fmt(summary.rerankLoopP99By.warm, 1)}, cold ${fmt(summary.rerankLoopP99By.cold, 1)}, concurrency ${fmt(summary.rerankLoopP99By.concurrency, 1)})`,
+          summary.rerankLoopP99 <= 50 ? 'pass' : 'fail'
+        ]
       ]
     ),
     ''
@@ -682,6 +702,7 @@ function renderPerf(results: readonly ChildResult[], meta: { snapshot: string; t
 }
 
 const HELP = `Usage: npm run eval:perf -- [--snapshot NAME] [--snapshots-dir DIR] [--model-dir DIR] [--pause-ms 1000] [--runs cold,warm,concurrency] [--only lexical|neural]
+       npm run eval:perf -- --from-json eval/private/<date>-perf.json [--commit SHA]   (re-render the report from raw records; no search, no fetch)
 
 Latency, event loop, memory and CPU of web_search with the lexical and the neural reranker
 (07 — Performance targets). Provider responses are replayed from the snapshot (default: the latest
@@ -710,7 +731,17 @@ async function main(): Promise<number> {
 
   let flags: Record<string, string | true>;
   try {
-    flags = parseFlags(argv, { snapshot: 'value', 'snapshots-dir': 'value', 'model-dir': 'value', 'pause-ms': 'value', runs: 'value', only: 'value', help: 'boolean' });
+    flags = parseFlags(argv, {
+      snapshot: 'value',
+      'snapshots-dir': 'value',
+      'model-dir': 'value',
+      'pause-ms': 'value',
+      runs: 'value',
+      only: 'value',
+      'from-json': 'value',
+      commit: 'value',
+      help: 'boolean'
+    });
   } catch (error) {
     console.error((error as Error).message);
     return 2;
@@ -719,6 +750,8 @@ async function main(): Promise<number> {
     console.log(HELP);
     return 0;
   }
+
+  if (typeof flags['from-json'] === 'string') return rerender(path.resolve(flags['from-json']), typeof flags.commit === 'string' ? flags.commit : undefined);
 
   const metered = meteredEnvProblems(process.env);
   if (metered.length > 0) {
@@ -772,15 +805,41 @@ async function main(): Promise<number> {
   const ended = new Date().toISOString();
   const date = started.slice(0, 10);
   mkdirSync(PRIVATE_DIR, { recursive: true });
-  writeFileSync(path.join(PRIVATE_DIR, `${date}-perf.json`), `${JSON.stringify({ snapshot: manifest.date, started, ended, results }, null, 1)}\n`);
+  const commit = git(['rev-parse', 'HEAD']);
+  writeFileSync(path.join(PRIVATE_DIR, `${date}-perf.json`), `${JSON.stringify({ snapshot: manifest.date, started, ended, commit, tasks: ids, concurrencyTasks: concurrencyIds, results }, null, 1)}\n`);
   if (!(runs.includes('cold') && runs.includes('warm') && runs.includes('concurrency') && rerankers.length === 2)) {
     console.log(`Partial run: raw records in ${path.join(PRIVATE_DIR, `${date}-perf.json`)}; the report needs every run with both rerankers.`);
     return 0;
   }
   mkdirSync(REPORTS_DIR, { recursive: true });
   const file = path.join(REPORTS_DIR, `${date}-perf.md`);
-  writeFileSync(file, `${renderPerf(results, { snapshot, tasks: ids, concurrencyTasks: concurrencyIds, started, ended, commit: git(['rev-parse', 'HEAD']) })}\n`);
+  writeFileSync(file, `${renderPerf(results, { snapshot, tasks: ids, concurrencyTasks: concurrencyIds, started, ended, commit })}\n`);
   console.log(`Report written: ${file}`);
+  return 0;
+}
+
+/** Re-renders `<date>-perf.md` from the raw records of an earlier full run (nothing is measured again). */
+function rerender(file: string, commitFlag: string | undefined): number {
+  const raw = JSON.parse(readFileSync(file, 'utf8')) as {
+    snapshot: string;
+    started: string;
+    ended: string;
+    commit?: string | null;
+    tasks?: string[];
+    concurrencyTasks?: string[];
+    results: ChildResult[];
+  };
+  const complete = (['cold', 'warm', 'concurrency'] as const).every((kind) => (['lexical', 'neural'] as const).every((reranker) => raw.results.some((r) => r.kind === kind && r.reranker === reranker)));
+  if (!complete) {
+    console.error('The raw file does not hold every run with both rerankers.');
+    return 2;
+  }
+  const tasks = raw.tasks ?? raw.results.filter((r) => r.kind === 'warm' && r.reranker === 'neural').flatMap((r) => r.searches.map((s) => s.task));
+  const concurrencyTasks = raw.concurrencyTasks ?? raw.results.filter((r) => r.kind === 'concurrency' && r.reranker === 'neural').flatMap((r) => r.searches.map((s) => s.task));
+  const out = path.join(REPORTS_DIR, `${raw.started.slice(0, 10)}-perf.md`);
+  mkdirSync(REPORTS_DIR, { recursive: true });
+  writeFileSync(out, `${renderPerf(raw.results, { snapshot: raw.snapshot, tasks, concurrencyTasks, started: raw.started, ended: raw.ended, commit: commitFlag ?? raw.commit ?? null })}\n`);
+  console.log(`Report re-rendered from ${file}: ${out}`);
   return 0;
 }
 

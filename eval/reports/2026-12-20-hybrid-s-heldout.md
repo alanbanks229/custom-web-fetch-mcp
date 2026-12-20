@@ -171,17 +171,17 @@ First answer-bearing rank per variant ("–": none; "n/a": no answer pattern). H
 
 ## Variant D vs C (M5-T3 quality)
 
-Tasks with answer patterns, engine failures excluded (unsupported tasks stay in, marked). Win: D ranks the first answer-bearing passage higher than C (a passage beats none); loss: lower; tie: same rank or neither has one. MRR over the same tasks. Lost: the packed result is answer-bearing with C and not with D. Quality passes at budget 2500 when wins − losses ≥ 4 and MRR(D) − MRR(C) ≥ 0.05, and at no budget more than 1 task is lost.
+Tasks with answer patterns, engine failures excluded (unsupported tasks stay in, marked). Win: D ranks the first answer-bearing passage higher than C (a passage beats none); loss: lower; tie: same rank or neither has one. MRR over the same tasks. Lost, per task: the packed result is answer-bearing with C and not with D. Lost, per passage: D does not present one of C's answer-bearing passages (whitespace normalised: no D passage contains it, and no answer-bearing D passage is part of it), even if D presents other answer-bearing passages. Quality passes at budget 2500 when wins − losses ≥ 4 and MRR(D) − MRR(C) ≥ 0.05, and at no budget more than 1 task is lost; the verdict requires the loss limit under both readings.
 
 ### heldout
 
-| Budget | Scorable | D wins | D losses | Ties | Net | MRR C | MRR D | Δ MRR | Lost (C had, D not) | Gained |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 800 | 24 | 5 | 0 | 19 | 5 | 0.229 | 0.396 | +0.167 | 0 | 4 (TC-2, RN-2, SR-2, EQ-3) |
-| 2500 | 24 | 7 | 0 | 17 | 7 | 0.349 | 0.479 | +0.131 | 0 | 1 (TC-2) |
-| 6000 | 24 | 8 | 0 | 16 | 8 | 0.353 | 0.490 | +0.136 | 0 | 1 (NF-2) |
+| Budget | Scorable | D wins | D losses | Ties | Net | MRR C | MRR D | Δ MRR | Lost, per task (C had, D not) | Lost, per passage (tasks) | Gained |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 800 | 24 | 5 | 0 | 19 | 5 | 0.229 | 0.396 | +0.167 | 0 | 0 | 4 (TC-2, RN-2, SR-2, EQ-3) |
+| 2500 | 24 | 7 | 0 | 17 | 7 | 0.349 | 0.479 | +0.131 | 0 | 3 (SD-3: 1, NF-3: 1, EQ-3: 2) | 1 (TC-2) |
+| 6000 | 24 | 8 | 0 | 16 | 8 | 0.353 | 0.490 | +0.136 | 0 | 1 (EQ-3: 2) | 1 (NF-2) |
 
-Quality criterion (heldout): net wins 7 ≥ 4: yes; Δ MRR +0.131 ≥ 0.05: yes; lost ≤ 1 at every budget: yes → **pass**.
+Quality criterion (heldout): net wins 7 ≥ 4: yes; Δ MRR +0.131 ≥ 0.05: yes; lost ≤ 1 at every budget, per task: yes; per passage: no → **fail** (pass under the per-task reading only).
 
 Per task (first answer-bearing rank C → D, outcome for D):
 
