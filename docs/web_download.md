@@ -114,10 +114,10 @@ curl -fL -C - -H "X-API-Key: <api-key>" -o model.safetensors http://<server-ip>:
 
 ## Reading a Cached File Inline
 
-`web_resource_read` returns part of a cached file through MCP, which suits small text like a repo's `config.json`. Large or binary files belong on disk via `saveCommand`.
+`web_download_read` returns part of a cached file through MCP, which suits small text like a repo's `config.json`. Large or binary files belong on disk via `saveCommand`.
 
 ```json
-{ "name": "web_resource_read", "arguments": { "resourceId": "<id>", "jsonPointer": "/architectures/0" } }
+{ "name": "web_download_read", "arguments": { "resourceId": "<id>", "jsonPointer": "/architectures/0" } }
 ```
 
 ## Troubleshooting

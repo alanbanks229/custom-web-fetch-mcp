@@ -76,5 +76,5 @@ export async function callTool(baseUrl: string, name: string, args: Record<strin
   return json.result;
 }
 
-export const EXISTING_TOOLS = ['web_download', 'web_fetch', 'web_resource_read'];
-export const ALL_TOOLS = ['web_download', 'web_fetch', 'web_resource_read', 'web_search'];
+export const EXISTING_TOOLS = ['web_download', 'web_download_read', 'web_fetch'];
+export const ALL_TOOLS = ['web_download', 'web_download_read', 'web_fetch', 'web_search'];

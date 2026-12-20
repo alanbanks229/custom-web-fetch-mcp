@@ -275,7 +275,7 @@ test('web_download caches a file that the returned downloadUrl serves back byte 
       body: JSON.stringify({ jsonrpc: '2.0', method: 'tools/list', params: {}, id: 1 })
     });
     const tools = ((await listResponse.json()) as { result: { tools: Array<{ name: string }> } }).result.tools;
-    assert.deepEqual(tools.map((tool) => tool.name).sort(), ['web_download', 'web_fetch', 'web_resource_read']);
+    assert.deepEqual(tools.map((tool) => tool.name).sort(), ['web_download', 'web_download_read', 'web_fetch']);
 
     const result = await callTool(
       baseUrl,
@@ -321,7 +321,7 @@ test('web_download caches a file that the returned downloadUrl serves back byte 
     );
     const read = await callTool(
       baseUrl,
-      'web_resource_read',
+      'web_download_read',
       { resourceId: jsonDownload.structuredContent.resourceId, jsonPointer: '/architectures/0' },
       auth
     );

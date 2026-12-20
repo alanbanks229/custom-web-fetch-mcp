@@ -8,7 +8,7 @@
   - `web_search` (optional, off by default): search the public web through a local SearXNG and, optionally, credit-metered providers kept within their free allowances; returns cited evidence passages from the pages it read. See [docs/web_search.md](docs/web_search.md)
   - `web_fetch`: fetch a page and return cleaned markdown inline
   - `web_download`: stream a file of any size or type into this server's cache, and return a `downloadUrl` plus a ready-to-run `curl` command the calling agent uses to save the file on its own machine
-  - `web_resource_read`: read a cached file back inline (JSON Pointer, text chunks, or base64 byte ranges)
+  - `web_download_read`: read a cached file back inline (JSON Pointer, text chunks, or base64 byte ranges)
 - Serves cached files over plain HTTP at `GET /downloads/:resourceId`, with resumable `Range` support and expiring presigned links
 - Fetches `http://` and `https://` URLs over Streamable HTTP
 - Converts HTML/XHTML to cleaned markdown
@@ -140,7 +140,7 @@ curl -sS -X POST http://localhost:3000/mcp \
 - Output: `state: "downloading"` with `progress` (call again with the same arguments), or `state: "complete"` with `downloadUrl`, `saveCommand`, `sha256`, and the file's metadata
 - The file is cached on the server; the calling agent pulls it with `saveCommand`. Full workflow and output shape: [docs/web_download.md](docs/web_download.md)
 
-`web_resource_read`
+`web_download_read`
 
 - Input: `resourceId` from `web_download`, plus one of `jsonPointer`, `chunk`/`chunkSize`, or `offset`/`length` (with `encoding: "base64"` for binary)
 - Output: `content` plus the cached file's metadata and `pagination` or `range` details

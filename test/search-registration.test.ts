@@ -8,7 +8,7 @@ import { fakeClock, silentLogger, startMockSearxng } from './search-helpers.js';
 async function existingToolsCallable(baseUrl: string): Promise<void> {
   for (const [name, args] of [
     ['web_fetch', { url: 'http://127.0.0.1:9/' }],
-    ['web_resource_read', { resourceId: 'f'.repeat(64) }],
+    ['web_download_read', { resourceId: 'f'.repeat(64) }],
     ['web_download', { url: 'http://127.0.0.1:9/file.bin' }]
   ] as const) {
     const result = await callTool(baseUrl, name, args);

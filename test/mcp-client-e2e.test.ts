@@ -20,7 +20,7 @@ import { sendJson, silentLogger, startFixtureSite, startMockSearxng } from './se
 
 /**
  * M7-T3 contract: the real MCP SDK client (Streamable HTTP) against the real app. web_search runs on
- * mocks; web_fetch, web_download and web_resource_read are exercised against a loopback page through
+ * mocks; web_fetch, web_download and web_download_read are exercised against a loopback page through
  * their test seams (allowPrivateHosts on for those services only), as their own suites do.
  */
 
@@ -80,11 +80,19 @@ test('mcp client: tools/list, schemas and annotations; web_search result validat
   const e = await start({ search: true });
   try {
     const { tools } = await e.client.listTools();
-    assert.deepEqual(tools.map((t) => t.name).sort(), ['web_download', 'web_fetch', 'web_resource_read', 'web_search']);
+    assert.deepEqual(tools.map((t) => t.name).sort(), ['web_download', 'web_download_read', 'web_fetch', 'web_search']);
     const searchTool = tools.find((t) => t.name === 'web_search');
     assert.ok(searchTool?.description && searchTool.description.length > 100);
     assert.equal(searchTool?.annotations?.readOnlyHint, true);
     assert.equal(searchTool?.annotations?.openWorldHint, true);
+    // Titles and labels clients show (e.g. Claude Code's /mcp: "read-only", "open-world").
+    const meta = (name: string) => {
+      const tool = tools.find((t) => t.name === name);
+      return { title: tool?.title, readOnly: tool?.annotations?.readOnlyHint, openWorld: tool?.annotations?.openWorldHint };
+    };
+    assert.deepEqual(meta('web_fetch'), { title: 'Web Fetch', readOnly: true, openWorld: true });
+    assert.deepEqual(meta('web_download'), { title: 'Web Download', readOnly: false, openWorld: true });
+    assert.deepEqual(meta('web_download_read'), { title: 'Read Downloaded File', readOnly: true, openWorld: false });
     assert.ok(searchTool?.inputSchema.properties && 'query' in searchTool.inputSchema.properties);
     assert.deepEqual(searchTool?.inputSchema.required, ['query']);
     assert.ok(searchTool?.outputSchema, 'structured output is declared');
@@ -116,14 +124,14 @@ test('mcp client: typed errors for bad arguments', async () => {
   }
 });
 
-test('mcp client regression: web_fetch, web_download and web_resource_read work through the SDK client, with and without search', async () => {
+test('mcp client regression: web_fetch, web_download and web_download_read work through the SDK client, with and without search', async () => {
   for (const searchEnabled of [true, false]) {
     const e = await start({ search: searchEnabled });
     try {
       const { tools } = await e.client.listTools();
       assert.deepEqual(
         tools.map((t) => t.name).sort(),
-        searchEnabled ? ['web_download', 'web_fetch', 'web_resource_read', 'web_search'] : ['web_download', 'web_fetch', 'web_resource_read']
+        searchEnabled ? ['web_download', 'web_download_read', 'web_fetch', 'web_search'] : ['web_download', 'web_download_read', 'web_fetch']
       );
 
       const fetched = await e.client.callTool({ name: 'web_fetch', arguments: { url: `${e.originUrl}/page` } });
@@ -135,7 +143,7 @@ test('mcp client regression: web_fetch, web_download and web_resource_read work 
       const resourceId = (downloaded.structuredContent as { resourceId: string }).resourceId;
       assert.ok(resourceId);
 
-      const read = await e.client.callTool({ name: 'web_resource_read', arguments: { resourceId, jsonPointer: '/siblings/1' } });
+      const read = await e.client.callTool({ name: 'web_download_read', arguments: { resourceId, jsonPointer: '/siblings/1' } });
       assert.ok(!read.isError, JSON.stringify(read).slice(0, 300));
       const text = (read.content as Array<{ text: string }>).map((c) => c.text).join('\n');
       assert.match(text, /"b"|\bb\b/);

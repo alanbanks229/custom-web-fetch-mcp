@@ -77,7 +77,7 @@ const webDownloadOutputSchema = z.object({
     .optional()
 });
 
-const webResourceReadOutputSchema = z.object({
+const webDownloadReadOutputSchema = z.object({
   ok: z.literal(true),
   content: z.string(),
   encoding: z.enum(['utf-8', 'base64']),
@@ -111,6 +111,8 @@ const WEB_DOWNLOAD_DESCRIPTION = [
     'resumes. Do not stop after this tool call or hand the user a bare URL unless saving fails.',
   'When state is "downloading", the transfer is still running on the server: call web_download again with the ' +
     'same arguments until state is "complete".',
+  'To look inside a small text or JSON file without saving it (e.g. a repo\'s config.json), call ' +
+    'web_download_read with the returned resourceId instead of running saveCommand.',
   'For Hugging Face, pass a single-file URL such as https://huggingface.co/<org>/<repo>/resolve/main/<file>. If ' +
     'you only have a repo or page URL, list its files first (web_fetch ' +
     'https://huggingface.co/api/models/<org>/<repo>, see siblings[].rfilename).',
@@ -181,12 +183,15 @@ export function createMcpServer(
   server.registerTool(
     'web_fetch',
     {
+      title: 'Web Fetch',
       description:
         'Fetches content from a URL and returns it as clean, readable markdown for downstream analysis.',
       inputSchema: webFetchInputSchema,
       outputSchema: webFetchOutputSchema,
       annotations: {
-        readOnlyHint: true
+        readOnlyHint: true,
+        destructiveHint: false,
+        openWorldHint: true
       }
     },
     async (request) => {
@@ -248,6 +253,7 @@ export function createMcpServer(
   server.registerTool(
     'web_download',
     {
+      title: 'Web Download',
       description: WEB_DOWNLOAD_DESCRIPTION,
       inputSchema: z.object({
         url: z.string().min(1).describe('URL of the single file to download (http:// or https://)'),
@@ -335,10 +341,11 @@ export function createMcpServer(
   );
 
   server.registerTool(
-    'web_resource_read',
+    'web_download_read',
     {
+      title: 'Read Downloaded File',
       description:
-        'Reads back a resource cached by web_download, inline: a JSON Pointer selection from a JSON document, ' +
+        'Reads back a file that web_download cached on this server, inline: a JSON Pointer selection from a JSON document, ' +
         'chunked UTF-8 text, or a byte range as base64. Meant for inspecting moderately sized text or JSON. To get ' +
         'a large or binary file onto your machine, run the saveCommand/downloadUrl from web_download instead.',
       inputSchema: z.object({
@@ -368,13 +375,16 @@ export function createMcpServer(
           .optional()
           .describe('"base64" for binary byte ranges; requires offset/length')
       }),
-      outputSchema: webResourceReadOutputSchema,
+      outputSchema: webDownloadReadOutputSchema,
       annotations: {
-        readOnlyHint: true
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
       }
     },
     async (request) => {
-      logger.info('Handling web_resource_read tool call', {
+      logger.info('Handling web_download_read tool call', {
         resourceId: request.resourceId,
         jsonPointer: request.jsonPointer,
         chunk: request.chunk,
@@ -396,7 +406,7 @@ export function createMcpServer(
           }
         };
       } catch (error) {
-        return toToolError('web_resource_read', error, logger, { resourceId: request.resourceId });
+        return toToolError('web_download_read', error, logger, { resourceId: request.resourceId });
       }
     }
   );
