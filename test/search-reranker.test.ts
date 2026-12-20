@@ -512,6 +512,72 @@ test('an inference error falls back for that request only (load_failed), and is 
   }
 });
 
+test('repeated inference errors: warn once per run of failures, debug after; health shows it and clears on success', async () => {
+  const model = await fakeModelDir();
+  try {
+    let fail = true;
+    const fake = fakeModules();
+    const ort = await (fake.internals.importRuntime as () => Promise<OrtModuleLike>)();
+    const { lines, logger } = recordingLogger();
+    const flaky: OrtModuleLike = {
+      Tensor: ort.Tensor,
+      InferenceSession: {
+        create: async (bytes, opts) => {
+          const session = await ort.InferenceSession.create(bytes, opts);
+          return { run: async (feeds) => (fail ? Promise.reject(new Error('input name mismatch')) : session.run(feeds)) };
+        }
+      }
+    };
+    const reranker = withFallback(
+      createNeuralReranker({ modelDir: model.dir, manifestPath: model.manifestPath, logger }, { ...fake.internals, importRuntime: async () => flaky }),
+      createLexicalReranker()
+    );
+    const shortlist = [scoredChunk(0, 'a'), scoredChunk(1, 'b')];
+    const level = (l: string) => lines.filter((line) => line.level === l).length;
+
+    for (let i = 0; i < 4; i += 1) {
+      assert.deepEqual(await reranker.rerank('q', shortlist, LONG), { ranked: shortlist, ranking: 'lexical', rerankedCount: 0, fallback: 'load_failed' });
+    }
+    assert.equal(level('warn'), 1, 'one warn for the whole run of failures');
+    assert.equal(level('debug'), 3, 'later failures at debug');
+    assert.equal(fake.calls.create, 1, 'the session is not recreated');
+    assert.deepEqual(reranker.status?.(), { configured: 'neural', loaded: true, lastFallback: 'load_failed' });
+
+    fail = false;
+    assert.equal((await reranker.rerank('q', shortlist, LONG)).ranking, 'neural');
+    assert.deepEqual(reranker.status?.(), { configured: 'neural', loaded: true, lastFallback: null }, 'a clean neural rerank clears it');
+
+    // A new run of failures after a success is reported at warn again.
+    fail = true;
+    assert.equal((await reranker.rerank('q', shortlist, LONG)).fallback, 'load_failed');
+    assert.equal(level('warn'), 2);
+    assert.equal(level('debug'), 3);
+  } finally {
+    await model.cleanup();
+  }
+});
+
+test('lastFallback: a transient busy or deadline clears after a clean neural rerank; a partial (deadline) one does not', async () => {
+  const shortlist = [scoredChunk(0, 'a'), scoredChunk(1, 'b')];
+  const outcomes: RerankOutcome[] = [
+    { ranked: shortlist, ranking: 'lexical', rerankedCount: 0, fallback: 'deadline' },
+    { ranked: shortlist, ranking: 'neural', rerankedCount: 2 },
+    { ranked: shortlist, ranking: 'lexical', rerankedCount: 0, fallback: 'busy' },
+    { ranked: shortlist, ranking: 'lexical', rerankedCount: 0 }, // e.g. an empty shortlist: no evidence the model works
+    { ranked: shortlist, ranking: 'neural', rerankedCount: 1, fallback: 'deadline' },
+    { ranked: shortlist, ranking: 'neural', rerankedCount: 2 }
+  ];
+  let next = 0;
+  const scripted: Reranker = { rerank: async () => outcomes[next++] as RerankOutcome };
+  const wrapped = withFallback(scripted, createLexicalReranker());
+  const seen: (RerankerFallbackReason | null)[] = [];
+  for (let i = 0; i < outcomes.length; i += 1) {
+    await wrapped.rerank('q', shortlist, LONG);
+    seen.push(wrapped.status?.().lastFallback ?? null);
+  }
+  assert.deepEqual(seen, ['deadline', null, 'busy', 'busy', 'deadline', null]);
+});
+
 test('withFallback: any thrown error → lexical order with a reason; outcomes pass through; status', async () => {
   const shortlist = [scoredChunk(0, 'a'), scoredChunk(1, 'b')];
   const throwing = (error: unknown): Reranker => ({

@@ -27,7 +27,12 @@ export interface RerankerStatus {
   readonly configured: 'lexical' | 'neural';
   /** The model session exists (neural only). */
   readonly loaded: boolean;
-  /** The reason of the most recent rerank that fell back to lexical order, since start. */
+  /**
+   * The reason of the most recent rerank that fell back to lexical order. A later rerank that the
+   * model completed in full (`ranking: 'neural'`, no fallback) clears it to `null`, so a value here
+   * means the latest model-ranked attempt did not finish cleanly, not merely that one ever failed.
+   * A remembered load failure never clears (no rerank can succeed until restart).
+   */
   readonly lastFallback: RerankerFallbackReason | null;
 }
 
@@ -76,6 +81,7 @@ export function withFallback(primary: Reranker, fallback: Reranker): Reranker {
         outcome = { ranked: lexical, ranking: 'lexical', rerankedCount: 0, fallback: reason };
       }
       if (outcome.fallback && outcome.fallback !== 'not_configured') lastFallback = outcome.fallback;
+      else if (outcome.ranking === 'neural' && !outcome.fallback) lastFallback = null;
       return outcome;
     },
     status: () => ({ configured: 'neural', loaded: primary.status?.().loaded ?? false, lastFallback })

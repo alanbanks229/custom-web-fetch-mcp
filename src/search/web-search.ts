@@ -1047,7 +1047,8 @@ export interface SearchServiceOverrides {
    * SearXNG per-engine quotas and spacing; defaults to the persistent store at the fixed path (under
    * the test runner: a private in-memory store). `null` disables (tests only).
    */
-  readonly searxngEngineUsage?: EngineUsageStore | null;  /** Test seam: the passage reranker (default: chosen from `WEB_SEARCH_RERANKER`). */
+  readonly searxngEngineUsage?: EngineUsageStore | null;
+  /** Test seam: the passage reranker (default: chosen from `WEB_SEARCH_RERANKER`). */
   readonly reranker?: Reranker;
 }
 

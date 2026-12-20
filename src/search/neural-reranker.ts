@@ -24,6 +24,13 @@ import {
  *   promise: dynamic imports (`deps_missing`), manifest and files (`model_missing`), SHA-256 of
  *   every file it reads (`model_integrity_failed`), then tokenizer and session (`load_failed`). The
  *   session is created once per process; a failed load is remembered and logged once.
+ * - An error from `session.run` after a successful load is not a load failure: the session exists
+ *   and may work for the next request (a transient native error), so it is not remembered. The
+ *   reason enum has no inference entry, so that request reports `load_failed`, the closest fit.
+ *   It is logged at `warn` once when scoring starts failing (the first time, or the first time
+ *   after a request scored successfully) and at `debug` while it keeps failing, so a model that
+ *   always fails at inference costs one pair and no log noise per request. `/health/search` then
+ *   shows `loaded: true` with `lastFallback: 'load_failed'`, which clears on the next success.
  * - Pairs are encoded here, not by the tokenizer library: `[CLS] q [SEP] p [SEP]`, query cut to 64
  *   tokens, passage cut so the pair fits in 512. One pair per `session.run`, then a `setImmediate`.
  * - One job runs, two wait, a third gets `busy`. The stage deadline (or an abort) returns the
@@ -324,6 +331,8 @@ export function createNeuralReranker(options: NeuralRerankerOptions, internals: 
   const jobs = new Semaphore(RERANK_JOBS_RUNNING, RERANK_JOBS_QUEUED);
   let loading: Promise<LoadResult> | undefined;
   let settled: LoadResult | undefined;
+  /** Scoring has failed since the last request that scored successfully (warn once per run of failures). */
+  let inferenceFailing = false;
 
   const load = (): Promise<LoadResult> => {
     if (loading) return loading;
@@ -384,9 +393,13 @@ export function createNeuralReranker(options: NeuralRerankerOptions, internals: 
             await new Promise<void>((resolve) => setImmediate(resolve));
           }
         } catch (error) {
-          options.logger.warn('Neural rerank failed; this request uses lexical order', { detail: errorMessage(error) });
+          const meta = { reason: 'load_failed', detail: errorMessage(error) };
+          if (inferenceFailing) options.logger.debug('Neural rerank failed again; this request uses lexical order', meta);
+          else options.logger.warn('Neural rerank failed; this request uses lexical order', meta);
+          inferenceFailing = true;
           throw new RerankerFallbackError('load_failed');
         }
+        if (scores.length > 0) inferenceFailing = false;
 
         return assemble(shortlist, scores);
       } finally {
