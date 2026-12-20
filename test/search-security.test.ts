@@ -12,6 +12,7 @@ import { createApp } from '../src/app.js';
 import type { AppConfig } from '../src/config.js';
 import { loadSearchConfig } from '../src/search/config.js';
 import { NOTES } from '../src/search/notes.js';
+import { checkOutboundQuery } from '../src/search/privacy.js';
 import { normaliseQuery } from '../src/search/query.js';
 import { createSearchServices } from '../src/search/web-search.js';
 import { startHttpServer, stopHttpServer } from './helpers.js';
@@ -398,5 +399,33 @@ process.exit(0);
     assert.deepEqual(report.contacted, [], 'no socket, DNS lookup or fetch during model load and scoring');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── Privacy guard (review finding: bare internal hostnames and domain filters) ──────────────────
+
+test('security: bare internal hostnames and internal domain filters never reach a provider', async () => {
+  for (const text of ['jenkins.internal build failing', 'site:wiki.corp onboarding', 'printer.lan setup page', 'nas.home.arpa shares']) {
+    assert.deepEqual(checkOutboundQuery(text), { ok: false, reason: 'internal_address' }, text);
+  }
+  for (const text of ['node.js fs readFile', 'ECONNREFUSED 127.0.0.1:5432', 'what is the .local domain', 'python 3.12.1 release notes', 'sqlite.org docs']) {
+    assert.deepEqual(checkOutboundQuery(text), { ok: true }, text);
+  }
+
+  const h = await harness({ results: () => [result('https://a.fixture.example/x', 0)] });
+  try {
+    const before = h.mock.requests.filter((r) => r.path === '/search' && r.form.has('q')).length;
+    for (const args of [
+      { query: 'build status', includeDomains: ['jenkins.internal'] },
+      { query: 'onboarding', excludeDomains: ['wiki.corp'] },
+      { query: 'jenkins.internal pipeline' }
+    ]) {
+      const reply = await h.search({ ...args, mode: 'discovery' });
+      assert.equal(reply.isError, true, JSON.stringify(args));
+      assert.match(JSON.stringify(reply), /public information only/);
+    }
+    assert.equal(h.mock.requests.filter((r) => r.path === '/search' && r.form.has('q')).length, before, 'nothing was sent to SearXNG');
+  } finally {
+    await h.stop();
   }
 });

@@ -29,6 +29,8 @@ const CREDENTIAL_PATTERNS: readonly RegExp[] = [
 
 const INTERNAL_SUFFIXES = ['.local', '.internal', '.lan', '.home.arpa', '.corp', '.intranet', '.localhost', '.localdomain'];
 const URL_PATTERN = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
+/** Bare dotted hostnames (`jenkins.internal`, `site:wiki.corp`). */
+const HOSTNAME_PATTERN = /(?<![\w-])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62})(?![\w-])/gi;
 
 /**
  * @param secrets configured secret values (API keys) that must never leave in a query.
@@ -53,7 +55,22 @@ export function checkOutboundQuery(
     }
   }
 
+  // Bare hostnames under internal suffixes (M7-T1 review: `jenkins.internal`, `site:wiki.corp`).
+  // Bare IP literals stay allowed by design (M2-T1: "what is 192.168.1.1 router default page" is a
+  // public question); internal addresses in URL form are refused above.
+  for (const match of text.matchAll(HOSTNAME_PATTERN)) {
+    if (isInternalHostname(match[1])) {
+      return { ok: false, reason: 'internal_address' };
+    }
+  }
+
   return { ok: true };
+}
+
+/** A hostname under an internal-only suffix (`.internal`, `.lan`, `.corp`, …). Bare `localhost` is not. */
+export function isInternalHostname(value: string): boolean {
+  const host = value.toLowerCase().replace(/\.$/, '');
+  return INTERNAL_SUFFIXES.some((suffix) => host.endsWith(suffix));
 }
 
 function isInternalUrl(value: string): boolean {

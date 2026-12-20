@@ -33,7 +33,7 @@ import type { EnabledSearchConfig } from './config.js';
 import type { ProviderDiagnosticsOutput, WebSearchInput, WebSearchResult, WebSearchSource } from './contract.js';
 import { cut } from './http.js';
 import { NOTES } from './notes.js';
-import { checkOutboundQuery, OUTBOUND_REFUSAL_MESSAGE } from './privacy.js';
+import { checkOutboundQuery, isInternalHostname, OUTBOUND_REFUSAL_MESSAGE } from './privacy.js';
 import { normaliseDomains, planQueries, withSiteFilter } from './query.js';
 import {
   createDeadline,
@@ -236,6 +236,12 @@ export function createWebSearchService(deps: WebSearchServiceDeps): WebSearchSer
 
     for (const query of planned.queries) {
       if (!checkOutboundQuery(query, deps.outboundSecrets ?? []).ok) {
+        throw new SearchToolError('PARSE_ERROR', OUTBOUND_REFUSAL_MESSAGE, false);
+      }
+    }
+    // Domain filters travel to providers too (`site:` terms, include/exclude fields).
+    for (const domain of [...(input.includeDomains ?? []), ...(input.excludeDomains ?? [])]) {
+      if (isInternalHostname(domain) || !checkOutboundQuery(domain, deps.outboundSecrets ?? []).ok) {
         throw new SearchToolError('PARSE_ERROR', OUTBOUND_REFUSAL_MESSAGE, false);
       }
     }
