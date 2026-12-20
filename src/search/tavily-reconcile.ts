@@ -51,24 +51,38 @@ export async function reconcileTavily(options: TavilyReconcileOptions): Promise<
   const timeout = AbortSignal.timeout(options.timeoutMs ?? RECONCILE_TIMEOUT_MS);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
 
-  let status: number;
-  let text: string;
+  const aborted = (error: unknown) => {
+    const name = error instanceof Error ? error.name : '';
+    return name === 'TimeoutError' || name === 'AbortError';
+  };
+  let response: Response;
   try {
-    const response = await fetchFn(url, {
+    // Redirects are not followed (the key must never go elsewhere); a 3xx is an answer, judged below.
+    response = await fetchFn(url, {
       method: 'GET',
       headers: { Accept: 'application/json', Authorization: `Bearer ${options.apiKey}` },
-      redirect: 'error',
+      redirect: 'manual',
       signal
     });
-    status = response.status;
-    text = await readBodyCapped(response, MAX_BODY_BYTES);
   } catch (error) {
-    const name = error instanceof Error ? error.name : '';
-    return { kind: 'no_response', reason: name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : 'network' };
+    return { kind: 'no_response', reason: aborted(error) ? 'timeout' : 'network' };
   }
 
+  const status = response.status;
   if (status === 429) return { kind: 'no_response', reason: 'rate_limited' };
   if (status >= 500) return { kind: 'no_response', reason: 'http_server_error' };
+
+  // From here Tavily has answered. Anything but a readable, confirming body is a new unsafe answer
+  // and must override an older confirmation at once (owner safeguard 1): an oversized or broken body,
+  // a redirect, an opaque response. Only a timeout or cancellation while reading counts as no answer.
+  let text: string | undefined;
+  let bodyFailed = false;
+  try {
+    text = await readBodyCapped(response, MAX_BODY_BYTES);
+  } catch (error) {
+    if (aborted(error)) return { kind: 'no_response', reason: 'timeout' };
+    bodyFailed = true;
+  }
 
   const previous = options.ledger.latestReport('tavily');
   const monthStart = startOfMonth(now());
@@ -87,6 +101,7 @@ export async function reconcileTavily(options: TavilyReconcileOptions): Promise<
   };
 
   if (status !== 200) return unconfirmed('http_client_error');
+  if (bodyFailed || text === undefined) return unconfirmed('malformed');
 
   let json: unknown;
   try {

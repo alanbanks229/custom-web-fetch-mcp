@@ -653,11 +653,15 @@ class SqliteLedger implements UsageLedger {
     });
   }
 
+  /**
+   * The most recently written report (insertion order, not `fetched_at`): a clock that steps back
+   * must never let an older confirmation outrank a newer unsafe answer (owner safeguard 1).
+   */
   private latestReportRow(provider: MeteredProviderName): StoredReport | undefined {
     const row = this.db
       .prepare(
         `SELECT period_start, period_end, used, effective_at, fetched_at, paygo_confirmed_off, plan_limit, source
-         FROM reports WHERE provider = ? ORDER BY fetched_at DESC, id DESC LIMIT 1`
+         FROM reports WHERE provider = ? ORDER BY id DESC LIMIT 1`
       )
       .get(provider) as
       | { period_start: number; period_end: number; used: number; effective_at: number; fetched_at: number; paygo_confirmed_off: number | null; plan_limit: number | null; source: string }
@@ -688,7 +692,9 @@ class SqliteLedger implements UsageLedger {
       try {
         const row = this.db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined;
         const last = row ? Number(row.value) : Number.NaN;
-        if (Number.isFinite(last) && last <= at && at - last < ttlMs) {
+        // Held when taken within `ttlMs` either way: a lease stamped slightly in the future (a clock
+        // that stepped back) still counts as held; one far in the future is taken over.
+        if (Number.isFinite(last) && Math.abs(at - last) < ttlMs) {
           this.db.exec('ROLLBACK');
           return false;
         }

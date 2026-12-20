@@ -394,3 +394,63 @@ test('reconciler wiring: created only for an enabled Tavily; never started under
     t.cleanup();
   }
 });
+
+test('reconciler (review fixes): an oversized body, a redirect or a clock step back never keeps an older confirmation', async () => {
+  const t = setup();
+  try {
+    attestTavily(t.ledger);
+    const meter = meterFor(t.ledger, t.clock.now);
+    const base = { ledger: t.ledger, apiKey: SYNTHETIC_KEYS.tavily, now: t.clock.now };
+    const good = fakeFetch(() => ({ status: 200, body: goodUsage() }));
+    const confirm = async () => {
+      assert.equal((await reconcileTavily({ ...base, fetchFn: good.fn })).kind, 'confirmed_off');
+      assert.deepEqual(meter.usable('tavily'), { usable: true });
+    };
+
+    await confirm();
+    const huge = 'x'.repeat(2 * 1024 * 1024);
+    for (const status of [200, 401]) {
+      const out = await reconcileTavily({ ...base, fetchFn: fakeFetch(() => ({ status, body: huge })).fn });
+      assert.equal(out.kind, 'unconfirmed', `oversized body at ${status}`);
+      assert.deepEqual(meter.usable('tavily'), { usable: false, reason: 'paygo_unconfirmed' });
+      await confirm();
+    }
+
+    const redirect: typeof fetch = async (_input, init) => {
+      assert.equal(init?.redirect, 'manual', 'redirects are never followed with the key');
+      return new Response(null, { status: 302, headers: { Location: 'https://elsewhere.example/usage' } });
+    };
+    assert.equal((await reconcileTavily({ ...base, fetchFn: redirect })).kind, 'unconfirmed');
+    assert.deepEqual(meter.usable('tavily'), { usable: false, reason: 'paygo_unconfirmed' });
+
+    // The clock steps back 5 s between a confirmation and a newer malformed answer.
+    await confirm();
+    t.clock.advance(-5_000);
+    await reconcileTavily({ ...base, fetchFn: fakeFetch(() => ({ status: 200, body: '{' })).fn });
+    assert.equal(t.ledger.latestReport('tavily')?.paygoConfirmedOff, false, 'the newest write wins, not the newest timestamp');
+    assert.deepEqual(meter.usable('tavily'), { usable: false, reason: 'paygo_unconfirmed' });
+
+    // A confirmation stamped well ahead of this clock is not trusted as fresh.
+    t.clock.advance(60 * 60 * 1000);
+    await confirm();
+    t.clock.advance(-60 * 60 * 1000);
+    assert.deepEqual(meter.usable('tavily'), { usable: false, reason: 'paygo_unconfirmed' });
+  } finally {
+    t.ledger.close();
+    t.cleanup();
+  }
+});
+
+test('lease (review fix): a lease stamped slightly in the future still counts as held', async () => {
+  const t = setup();
+  try {
+    assert.equal(t.ledger.claimLease('job', AUTO_RECONCILE_LEASE_MS), true);
+    t.clock.advance(-60_000);
+    assert.equal(t.ledger.claimLease('job', AUTO_RECONCILE_LEASE_MS), false, 'clock stepped back 1 min: still held');
+    t.clock.advance(-24 * 60 * 60 * 1000);
+    assert.equal(t.ledger.claimLease('job', AUTO_RECONCILE_LEASE_MS), true, 'a lease far in the future is taken over');
+  } finally {
+    t.ledger.close();
+    t.cleanup();
+  }
+});

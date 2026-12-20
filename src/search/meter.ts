@@ -28,6 +28,8 @@ const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_ERROR_BODY_BYTES = 64 * 1024;
 const REPORT_LAG_MS = 15 * 60 * 1000;
 const PAYGO_CONFIRMATION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/** Tolerated clock difference for a report stamped ahead of this clock (multi-process, small steps). */
+const REPORT_CLOCK_SKEW_MS = 5 * 60 * 1000;
 const TAVILY_FREE_PLAN_LIMIT = 1_000;
 const DEFAULT_COOLDOWN_MS: Readonly<Record<MeteredProviderName, number>> = { brave: 2_000, exa: 2_000, tavily: 10_000 };
 const MAX_COOLDOWN_MS = 5 * 60 * 1000;
@@ -290,7 +292,9 @@ export function createMeter(options: MeterOptions): Meter {
 
       if (provider === 'tavily') {
         const report = options.ledger.latestReport('tavily');
-        const fresh = report !== undefined && now() - report.fetchedAt <= PAYGO_CONFIRMATION_MAX_AGE_MS;
+        // A report stamped in the future (the clock stepped back) is not trusted as fresh.
+        const age = report === undefined ? Number.NaN : now() - report.fetchedAt;
+        const fresh = report !== undefined && age <= PAYGO_CONFIRMATION_MAX_AGE_MS && age >= -REPORT_CLOCK_SKEW_MS;
         if (!fresh || report.paygoConfirmedOff !== true || report.planLimit === undefined || report.planLimit > TAVILY_FREE_PLAN_LIMIT) {
           return { usable: false, reason: 'paygo_unconfirmed' };
         }
