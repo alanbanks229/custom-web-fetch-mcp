@@ -150,4 +150,5 @@ npm test
 ## Notes
 
 - The MCP POST endpoint expects `Accept: application/json, text/event-stream`.
+- `web_fetch` (and `web_search` page reading) respect robots.txt: a disallowed page returns `ACCESS_DENIED` (`details: robots_txt`); an unreachable robots.txt or one that redirects somewhere this server does not follow counts as disallowed for 5 minutes. `RESPECT_ROBOTS_TXT=false` turns this off.
 - Integration tests open local HTTP listeners. In restricted sandboxes, they may require elevated permissions.
