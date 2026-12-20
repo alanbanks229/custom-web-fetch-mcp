@@ -1,6 +1,6 @@
 import type { DocumentService, RetrievedDocument } from '../services/document.js';
 import { WebFetchError } from '../services/errors.js';
-import { dedupeKey, normaliseUrl, type RankedCandidate, type Selector } from './candidates.js';
+import { dedupeKey, normaliseUrl, type CandidatePolicy, type RankedCandidate, type Selector } from './candidates.js';
 import { canonicalKey, jaccard, NEAR_DUPLICATE_JACCARD, shingles } from './dedupe.js';
 import {
   DOCUMENT_MARKDOWN_MAX_CHARS,
@@ -85,6 +85,8 @@ export interface RetrievalArgs {
    */
   readonly rankOf?: (candidate: RankedCandidate) => number;
   readonly dedupeDocuments?: boolean;
+  /** Applied to every redirect hop as well as the candidate URL (search: the candidate URL policy). */
+  readonly urlPolicy?: CandidatePolicy;
   /** Each settled page fetch (successes and failures), for the caches' bookkeeping. */
   readonly onOutcome?: (candidate: RankedCandidate, outcome: { readonly failure?: string; readonly document?: RetrievedDocument }) => void;
 }
@@ -263,7 +265,8 @@ export async function retrievePages(args: RetrievalArgs): Promise<RetrievalResul
           includeLinks: false,
           includeImages: false,
           extractMetadata: true,
-          flattenLayoutTables: true
+          flattenLayoutTables: true,
+          ...(args.urlPolicy ? { acceptUrl: (url: URL) => (args.urlPolicy as CandidatePolicy).accept(url) } : {})
         })
         .then(
           (document): Outcome => ({ kind: 'ok', candidate, document }),

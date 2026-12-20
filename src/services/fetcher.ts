@@ -29,6 +29,12 @@ export interface FetchUrlOptions {
    * unless RESPECT_ROBOTS_TXT=false.
    */
   readonly robots?: RobotsGate;
+  /**
+   * An extra URL policy for the first URL and every redirect hop, checked before each is requested
+   * (throws `UNSAFE_URL`). It can only refuse: search retrieval passes its candidate URL policy so a
+   * redirect cannot lead to a host a search result could not name. `web_fetch` does not set it.
+   */
+  readonly acceptUrl?: (url: URL) => boolean;
 }
 
 export interface FetchResult {
@@ -48,6 +54,7 @@ export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Prom
   // Starts before the first safety check: `timeoutMs` covers its DNS lookup too.
   const deadline = Date.now() + options.timeoutMs;
   const bound: SafetyCheckBound = { signal: options.signal, deadline };
+  assertAccepted(currentUrl, options.acceptUrl);
   await assertSafeUrl(currentUrl, options.allowPrivateHosts, options.lookup, bound);
   await options.robots?.assertAllowed(currentUrl, bound);
 
@@ -95,6 +102,7 @@ export async function fetchUrl(urlValue: string, options: FetchUrlOptions): Prom
         }
 
         currentUrl = toRedirectUrl(location, currentUrl);
+        assertAccepted(currentUrl, options.acceptUrl);
         await assertSafeUrl(currentUrl, options.allowPrivateHosts, options.lookup, bound);
         await options.robots?.assertAllowed(currentUrl, bound);
         redirectCount += 1;
@@ -223,6 +231,12 @@ export async function assertSafeUrl(
     }
 
     throw error;
+  }
+}
+
+function assertAccepted(url: URL, acceptUrl: ((url: URL) => boolean) | undefined): void {
+  if (acceptUrl && !acceptUrl(url)) {
+    throw new WebFetchError('UNSAFE_URL', 'The URL is not allowed for this request.');
   }
 }
 

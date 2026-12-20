@@ -29,6 +29,11 @@ export interface DocumentRequest extends ConversionOptions {
   readonly flattenLayoutTables?: boolean;
   /** Truncate at a block boundary; default unlimited. */
   readonly maxMarkdownChars?: number;
+  /**
+   * Extra URL policy for the first URL and every redirect hop (search: the candidate URL policy).
+   * It can only refuse (`UNSAFE_URL`); the SSRF checks always apply as well.
+   */
+  readonly acceptUrl?: (url: URL) => boolean;
 }
 
 export interface RetrievedDocument {
@@ -96,6 +101,7 @@ export function createDocumentService(
       fetchFn: options.fetchFn,
       ...(options.lookup ? { lookup: options.lookup } : {}),
       ...(robots ? { robots } : {}),
+      ...(request.acceptUrl ? { acceptUrl: request.acceptUrl } : {}),
       signal: request.signal
     });
     const convertStarted = Date.now();

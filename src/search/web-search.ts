@@ -28,7 +28,7 @@ import { createCachingDocuments, type CachingDocuments } from './document-cache.
 import { createSearchMetrics, type SearchMetrics } from './metrics.js';
 import { createTavilyReconciler, type TavilyReconciler, type TavilyReconcilerOverrides } from './tavily-reconcile.js';
 import { sharedRobotsPolicy, type RobotsGate } from '../services/robots.js';
-import { createSelector, queryTerms, rankCandidates, type CandidatePolicy, type RankedCandidate, type Selector } from './candidates.js';
+import { createSelector, defaultCandidatePolicy, queryTerms, rankCandidates, type CandidatePolicy, type RankedCandidate, type Selector } from './candidates.js';
 import type { EnabledSearchConfig } from './config.js';
 import type { ProviderDiagnosticsOutput, WebSearchInput, WebSearchResult, WebSearchSource } from './contract.js';
 import { cut } from './http.js';
@@ -434,6 +434,7 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
         fetchPerHost: call.limits.fetchPerHost,
         document: deps.caches ? deps.caches.documents.forSearch(fresh ? { maxAgeMs: FRESH_DOCUMENT_MAX_AGE_MS } : {}) : deps.documents.service,
         rankOf: (candidate) => rankIndex.get(candidate.key) ?? Number.MAX_SAFE_INTEGER,
+        urlPolicy: deps.candidatePolicy ?? defaultCandidatePolicy,
         ...(deps.caches ? { onOutcome: (candidate, outcome) => remember(deps.caches as SearchCaches, candidate, outcome) } : {})
       });
       trace.fetchMs = retrieval.trace.fetchMs;
