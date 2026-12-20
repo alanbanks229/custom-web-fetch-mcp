@@ -293,3 +293,10 @@ test('metered adapters: injected instructions in titles and excerpts are kept as
     await h.cleanup();
   }
 });
+
+test('metered parsers: at most 60 results per response are kept, like SearXNG (M7-T6 review)', async () => {
+  const { toCandidates } = await import('../src/search/metered-common.js');
+  const many = Array.from({ length: 500 }, (_, i) => ({ url: `https://r${i}.example.com/` }));
+  const out = toCandidates('exa', many, { query: 'q', category: 'general', queryIndex: 0 } as never, Date.now());
+  assert.equal(out.length, 60);
+});

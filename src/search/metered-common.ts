@@ -1,7 +1,7 @@
 import * as z from 'zod/v4';
 
 import { cut, toIsoDate } from './http.js';
-import { PROVIDER_SNIPPET_CHARS, PROVIDER_TITLE_CHARS } from './limits.js';
+import { PROVIDER_RESULTS_PER_RESPONSE, PROVIDER_SNIPPET_CHARS, PROVIDER_TITLE_CHARS } from './limits.js';
 import type { Meter, MeteredResponse } from './meter.js';
 import type { Freshness, ProbeResult, SearchCandidate, SearchProviderResponse, SearchRequest } from './types.js';
 
@@ -34,7 +34,8 @@ export function toCandidates(
   requestId?: string
 ): SearchCandidate[] {
   const retrievedAt = new Date(now).toISOString();
-  return results.map((result, index) => {
+  // The same per-response cap as SearXNG (02 — Limits), whatever a provider returns.
+  return results.slice(0, PROVIDER_RESULTS_PER_RESPONSE).map((result, index) => {
     const excerpts = (result.excerpts ?? [])
       .filter((text) => typeof text === 'string' && text.trim())
       .slice(0, MAX_EXCERPTS)
