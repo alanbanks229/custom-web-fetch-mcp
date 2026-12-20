@@ -87,7 +87,7 @@ Server:
 
 ## `web_search` (optional)
 
-Enabled with `WEB_SEARCH_ENABLED=true`; listed only while a search backend is usable. One search runs: query normalisation and the outbound privacy guard → intent classification → provider routing (local SearXNG, optional Brave/Exa/Tavily through a usage ledger that reserves budget before every metered request) → candidate fusion and the candidate URL policy → page reading through the shared, SSRF-guarded document service (robots.txt, the candidate URL policy on every redirect hop, per-host limits, a 10-minute page cache) → document dedupe → chunking, BM25 and evidence selection → packing to a token budget. Details, routing and operations: [web_search.md](web_search.md).
+Enabled with `WEB_SEARCH_ENABLED=true`; listed only while a search backend is usable. One search runs: query normalisation and the outbound privacy guard → intent classification → provider routing (local SearXNG, optional Brave/Exa/Tavily through a usage ledger that reserves budget before every metered request) → candidate fusion and the candidate URL policy → page reading through the shared, SSRF-guarded document service (robots.txt, the candidate URL policy on every redirect hop, per-host limits, a 10-minute page cache) → document dedupe → chunking, BM25 and evidence selection → packing to a token budget. Usage and routing: [web_search.md](web_search.md); operations: [web_search-operations.md](web_search-operations.md).
 
 ## Operational Notes
 

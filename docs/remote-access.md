@@ -21,7 +21,7 @@ Then:
 - **Firewall:** allow inbound TCP on `PORT`. On macOS, allow the `node` binary you actually run (`command -v node`). Each Node version is a separate binary, so a rule for an older version doesn't cover a newer one.
 - **Find A's address:** `ipconfig getifaddr en0` (macOS) or `hostname -I` (Linux).
 - **Host allowlist (recommended):** set `ALLOWED_HOSTS` to every name clients use for A (for example `localhost,127.0.0.1,[::1],my-mac.local,192.168.1.50`); see [`.env.example`](../.env.example).
-- **`web_search` (optional):** search stays refused on a non-loopback `HOST` unless `API_KEY` is set. SearXNG itself listens on loopback only; never open port 3003. See [web_search.md](web_search.md).
+- **`web_search` (optional):** search stays refused on a non-loopback `HOST` unless `API_KEY` is set. SearXNG itself listens on loopback only; never open port 3003. See [web_search-operations.md](web_search-operations.md).
 
 ## 2. Client (Machine B)
 

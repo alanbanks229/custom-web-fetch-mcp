@@ -109,7 +109,7 @@ curl -sS -X POST http://localhost:3000/mcp \
 
 - Input: `query`, plus optional `mode`, `category`, `freshness`, `includeDomains`, `excludeDomains`, `alternateQueries`, `tokenBudget`, …
 - Output: `sources` (S1, S2, …), verbatim `evidence` passages to cite as [S1], `status`, `diagnostics` and `budget`; all text is marked untrusted web content
-- Full contract, provider routing and operations: [docs/web_search.md](docs/web_search.md)
+- How to call it, examples and routing: [docs/web_search.md](docs/web_search.md); setup and operations: [docs/web_search-operations.md](docs/web_search-operations.md)
 
 `web_fetch`
 
@@ -160,12 +160,13 @@ npm run build
 npm start            # MCP server in the foreground
 npm run context7     # Context7 proxy in the foreground
 npm test
-npm run search:up    # SearXNG; see docs/web_search.md for the other search:* scripts
+npm run search:up    # SearXNG; see docs/web_search-operations.md for the other search:* scripts
 ```
 
 ## Docs
 
-- [docs/web_search.md](docs/web_search.md): the optional `web_search` tool: setup, providers, monitoring, upgrades and rollback
+- [docs/web_search.md](docs/web_search.md): the optional `web_search` tool: example prompts, parameters, results and how a search runs
+- [docs/web_search-operations.md](docs/web_search-operations.md): `web_search` setup, paid providers and budgets, monitoring, upgrades and rollback
 - [docs/remote-access.md](docs/remote-access.md): run the server on one machine and connect Claude Code, Codex, or a VM from another
 - [docs/web_download.md](docs/web_download.md): get large files (e.g. model weights) onto an offline machine with `web_download`
 - [docs/architecture.md](docs/architecture.md): request flow, content handling, and security model
