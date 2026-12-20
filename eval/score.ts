@@ -7,13 +7,13 @@ import type { DocumentService, RetrievedDocument } from '../src/services/documen
 import { WebFetchError } from '../src/services/errors.js';
 import { ENVELOPE_SHARE, estimateTokens, type SearchMode } from '../src/search/budget.js';
 import { createSelector, queryTerms, rankCandidates, type CandidatePolicy, type RankedCandidate, type Selector } from '../src/search/candidates.js';
-import { chunkDocument, type Chunk } from '../src/search/chunker.js';
+import { chunkDocument } from '../src/search/chunker.js';
 import type { WebSearchResult } from '../src/search/contract.js';
 import { EVIDENCE_POOL_BALANCED, EVIDENCE_POOL_DEEP, selectEvidence, type SelectedPassage } from '../src/search/evidence.js';
 import { rankLexical, type LexicalDoc } from '../src/search/lexical.js';
 import { createDeadline, KeyedSemaphore, PAGE_BODY_MAX_BYTES, PAGE_FETCHES_PER_HOST, PASSAGES_PER_SEARCH, resolveModeProfiles } from '../src/search/limits.js';
 import { normaliseDomains, planQueries } from '../src/search/query.js';
-import { buildShortlist, createLexicalReranker, SHORTLIST_BALANCED, SHORTLIST_DEEP, type Reranker } from '../src/search/reranker.js';
+import { buildShortlist, createLexicalReranker, evidenceEligibility, SHORTLIST_BALANCED, SHORTLIST_DEEP, type Reranker } from '../src/search/reranker.js';
 import { retrievePages, type RetrievalResult } from '../src/search/retrieval.js';
 import type { SearchCandidate } from '../src/search/types.js';
 import { packDiscovery, packReading } from '../src/search/web-search.js';
@@ -273,9 +273,7 @@ export async function rankPassagesForEval(
   const { shortlist, rest } = buildShortlist(lexical.ranked, replay.mode === 'deep' ? SHORTLIST_DEEP : SHORTLIST_BALANCED, (i) => fetched.has(i));
   const reranker = options.reranker ?? createLexicalReranker();
   const outcome = await reranker.rerank(replay.queries[0], shortlist, { signal: new AbortController().signal, deadlineMs: 60_000 });
-  const bm25 = new Map(lexical.ranked.map((scored) => [scored.chunk, scored.score]));
-  const inShortlist = new Set(shortlist.map((scored) => scored.chunk));
-  const eligible = (chunk: Chunk) => (bm25.get(chunk) ?? 0) > 0 || (outcome.ranking === 'neural' && inShortlist.has(chunk));
+  const eligible = evidenceEligibility(outcome, lexical.ranked);
   const selected = selectEvidence([...outcome.ranked, ...rest], { pool, budgetTokens: limit, eligible, diversity: options.diversity });
   return { sources, passages: docs.length, selected, ranking: outcome.ranking, allZero: false };
 }

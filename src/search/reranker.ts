@@ -1,4 +1,4 @@
-import type { ScoredChunk } from './chunker.js';
+import type { Chunk, ScoredChunk } from './chunker.js';
 
 /**
  * Reranker interface (docs/web-search/02-architecture.md#ranking-srcsearchchunkerts-rerankerts)
@@ -22,15 +22,75 @@ export interface RerankOutcome {
   readonly fallback?: RerankerFallbackReason;
 }
 
+/** `/health/search` → `reranker`. */
+export interface RerankerStatus {
+  readonly configured: 'lexical' | 'neural';
+  /** The model session exists (neural only). */
+  readonly loaded: boolean;
+  /** The reason of the most recent rerank that fell back to lexical order, since start. */
+  readonly lastFallback: RerankerFallbackReason | null;
+}
+
 export interface Reranker {
   rerank(query: string, shortlist: readonly ScoredChunk[], options: { signal: AbortSignal; deadlineMs: number }): Promise<RerankOutcome>;
+  status?(): RerankerStatus;
+}
+
+/** A reranker could not rank: `withFallback` answers with lexical order and this reason. */
+export class RerankerFallbackError extends Error {
+  constructor(readonly reason: RerankerFallbackReason) {
+    super(`Reranker fell back: ${reason}`);
+    this.name = 'RerankerFallbackError';
+  }
 }
 
 /** Returns the shortlist unchanged (it is already in BM25 order). */
 export function createLexicalReranker(): Reranker {
   return {
-    rerank: async (_query, shortlist) => ({ ranked: shortlist, ranking: 'lexical', rerankedCount: 0 })
+    rerank: async (_query, shortlist) => ({ ranked: shortlist, ranking: 'lexical', rerankedCount: 0 }),
+    status: () => ({ configured: 'lexical', loaded: false, lastFallback: null })
   };
+}
+
+/**
+ * `primary` (the neural reranker) with lexical fallback: any thrown error, including a remembered
+ * load failure, becomes `fallback`'s outcome with the reason (`RerankerFallbackError.reason`;
+ * anything else counts as `load_failed`). Outcomes `primary` returns itself (`busy`, `deadline`)
+ * pass through. The caller never sees an exception from reranking.
+ */
+export function withFallback(primary: Reranker, fallback: Reranker): Reranker {
+  let lastFallback: RerankerFallbackReason | null = null;
+  return {
+    async rerank(query, shortlist, options) {
+      let outcome: RerankOutcome;
+      try {
+        outcome = await primary.rerank(query, shortlist, options);
+      } catch (error) {
+        const reason: RerankerFallbackReason = error instanceof RerankerFallbackError ? error.reason : 'load_failed';
+        let lexical: readonly ScoredChunk[] = shortlist;
+        try {
+          lexical = (await fallback.rerank(query, shortlist, options)).ranked;
+        } catch {
+          // The shortlist is already in BM25 order.
+        }
+        outcome = { ranked: lexical, ranking: 'lexical', rerankedCount: 0, fallback: reason };
+      }
+      if (outcome.fallback && outcome.fallback !== 'not_configured') lastFallback = outcome.fallback;
+      return outcome;
+    },
+    status: () => ({ configured: 'neural', loaded: primary.status?.().loaded ?? false, lastFallback })
+  };
+}
+
+/**
+ * Evidence eligibility after reranking (05 — Evidence selection): the first `rerankedCount`
+ * entries of the outcome (the passages the model actually scored) are eligible whatever their BM25
+ * score; every other passage is eligible only with a BM25 score above zero.
+ */
+export function evidenceEligibility(outcome: RerankOutcome, lexicalRanked: readonly ScoredChunk[]): (chunk: Chunk) => boolean {
+  const bm25 = new Map(lexicalRanked.map((scored) => [scored.chunk, scored.score]));
+  const modelScored = new Set(outcome.ranked.slice(0, outcome.rerankedCount).map((scored) => scored.chunk));
+  return (chunk) => (bm25.get(chunk) ?? 0) > 0 || modelScored.has(chunk);
 }
 
 export const SHORTLIST_BALANCED = 32;
