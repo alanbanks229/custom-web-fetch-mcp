@@ -201,9 +201,9 @@ test('evidence: every passage selected from a chunked page is a verbatim span of
 });
 
 test('evidence: merging never makes a passage non-verbatim, also next to split fences and tables', () => {
-  // A split fence or table piece is not itself a verbatim span of the page (re-wrapped fence
-  // lines, repeated header rows: chunk text, out of scope here). Merging must add no violation of
-  // its own: a selected passage is verbatim exactly when every chunk merged into it is.
+  // Every chunk, including each piece of a split fence or table, is a verbatim span of the page
+  // (no re-wrapped fence lines, no repeated header rows). Merging must add no violation of its own:
+  // a selected passage is verbatim exactly when every chunk merged into it is, so every one is.
   const para = (n: number) => `Paragraph ${n}: ${distinct(18)}.`;
   const code = ['```js', ...Array.from({ length: 80 }, (_, i) => `const v${i} = ${distinct(2).replace(' ', '_')};`), '```'].join('\n');
   const header = '| Name | Value |';
@@ -244,6 +244,7 @@ test('evidence: merging never makes a passage non-verbatim, also next to split f
     assert.equal(verbatim(passage.text), members.every((c) => verbatim(c.text)), `passage ${passage.firstIndex}`);
     // A passage built only from prose (no fence or table piece) is always verbatim.
     if (members.every((c) => c.kind === 'prose')) assert.ok(verbatim(passage.text), `prose passage ${passage.firstIndex}`);
+    assert.ok(verbatim(passage.text), `passage ${passage.firstIndex} is verbatim`);
   }
 
   assert.ok(merged >= 2, `contiguous neighbours were merged (${merged})`);

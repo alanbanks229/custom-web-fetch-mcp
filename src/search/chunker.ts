@@ -28,18 +28,19 @@ export interface Chunk {
   /**
    * true when this passage does not continue the previous one (`index - 1`) contiguously in the
    * source: something other than whitespace lies between them (a heading line, which goes to the
-   * heading path and not into a passage) or the seam is text the chunker made up (a split fence is
-   * re-wrapped in its fence lines, a split table repeats its header). Evidence selection never
-   * merges a detached passage into its predecessor, because the joined text would not be a
-   * verbatim span of the page. Absent or false: contiguous (only whitespace between).
+   * heading path and not into a passage), nothing at all lies between them (a long line split after
+   * a CJK sentence end such as "。", where joining with a blank line would add whitespace that is
+   * not on the page), or it is a continuation piece of a fence or table that was split because it
+   * was too long. Evidence selection never merges a detached passage into its predecessor. Absent
+   * or false: contiguous (only whitespace between).
    *
-   * Known limitation (chunk text, not merging): a piece of a split fence or table is itself not a
-   * verbatim span of the page. Each fence piece carries both fence lines (the first piece gains a
-   * closing fence, later ones an opening fence), each later table piece repeats the header and
-   * separator rows, a short last piece can be joined to the previous one by the short-passage
-   * merge in `emit`, and an unclosed fence at the end of the document gains a closing fence. The
-   * pieces stay self-contained on purpose (they are ranked and shown alone); merging adds no
-   * violation of its own (test/search-evidence.test.ts).
+   * Every passage's text is a verbatim span of the page (modulo whitespace): the chunker never adds
+   * text. A split fence or table is cut into plain slices of its lines: only the first piece has
+   * the opening fence line or the header and separator rows, only the last piece of a closed fence
+   * has the closing fence line, and an unclosed fence at the end of the document stays unclosed.
+   * The seam between two such pieces is a line break on the page, so joining them would still be
+   * verbatim; they stay detached so that evidence selection treats each piece as the unit it was
+   * sized and ranked as, and does not reassemble a split block piecemeal.
    */
   readonly detached?: boolean;
 }
@@ -62,12 +63,25 @@ interface Passage {
   readonly path: readonly string[];
   text: string;
   readonly detached: boolean;
+  /**
+   * The kind of a piece of a split fence or table, which `kindOf` cannot tell from the text alone
+   * (a continuation piece has no opening fence line or header row). Undefined: `kindOf(text)`.
+   */
+  kind?: 'code' | 'table';
 }
 
 interface Piece {
   readonly text: string;
-  /** The seam before this piece is synthetic (repeated table header, re-wrapped fence). */
+  /** A continuation piece of a split fence or table, or a glued piece (see Chunk.detached). */
   readonly detached: boolean;
+  readonly kind?: 'code' | 'table';
+  /**
+   * No whitespace lies between this piece and the previous one on the page (a line split after a
+   * CJK sentence end such as "。"). Joining the two with a blank line would put whitespace into the
+   * page text, so the short-passage merge joins them with nothing, and the piece is detached so
+   * evidence selection (which joins with a blank line) never merges it into its predecessor.
+   */
+  readonly glued?: boolean;
 }
 
 export function chunkDocument(
@@ -86,10 +100,12 @@ export function chunkDocument(
   // `gap` records that source text other than whitespace (a heading line) was consumed since the
   // last passage, so the next new passage is detached from it (see Chunk.detached).
   let gap = false;
-  const emit = (path: readonly string[], raw: string, syntheticSeam = false): boolean => {
-    const text = raw.trim();
-    if (!text) return true;
-    const detached = gap || syntheticSeam;
+  const emit = (path: readonly string[], raw: string, piece: Omit<Piece, 'text'> = { detached: false }): boolean => {
+    const { kind, glued = false } = piece;
+    // A code piece keeps the indentation of its first line (a continuation piece starts mid-fence).
+    const text = kind === 'code' ? raw.replace(/^\s*\n/, '').trimEnd() : raw.trim();
+    if (!text.trim()) return true;
+    const detached = gap || piece.detached;
     gap = false;
     const last = passages.at(-1);
     if (
@@ -98,7 +114,9 @@ export function chunkDocument(
       (last.text.length < CHUNK_MIN_CHARS || text.length < CHUNK_MIN_CHARS) &&
       last.text.length + 2 + text.length <= CHUNK_MAX_CHARS
     ) {
-      last.text = `${last.text}\n\n${text}`;
+      last.text = `${last.text}${glued ? '' : '\n\n'}${text}`;
+      // Two pieces of one split block keep their kind; anything else is classified by its text.
+      if (last.kind !== kind) last.kind = undefined;
       return true;
     }
 
@@ -107,7 +125,7 @@ export function chunkDocument(
       return false;
     }
 
-    passages.push({ path, text, detached });
+    passages.push({ path, text, detached, ...(kind ? { kind } : {}) });
     return true;
   };
 
@@ -134,13 +152,15 @@ export function chunkDocument(
       start += 1;
     }
 
-    const body = closeOpenFence((start === 0 ? block : lines.slice(start).join('\n')).trim());
+    // An unclosed fence (only possible at the end of the document) stays unclosed: the chunker
+    // never adds text that is not on the page.
+    const body = (start === 0 ? block : lines.slice(start).join('\n')).trim();
     if (!body) continue; // a heading alone is never a passage
 
     if (body.length > CHUNK_MAX_CHARS) {
       if (!flush()) break;
       for (const piece of splitBlock(body)) {
-        if (!emit(path, piece.text, piece.detached)) break outer;
+        if (!emit(path, piece.text, piece)) break outer;
       }
       continue;
     }
@@ -161,7 +181,7 @@ export function chunkDocument(
       index,
       headingPath: passage.path,
       text: passage.text,
-      kind: options.kind ?? kindOf(passage.text),
+      kind: options.kind ?? passage.kind ?? kindOf(passage.text),
       detached: passage.detached
     })
   );
@@ -235,17 +255,6 @@ function nextStack(stack: readonly HeadingEntry[], line: string): readonly Headi
   return text ? [...kept, { level, text }] : kept;
 }
 
-/** A block that ends inside a fence (an unclosed fence at the end of the document) is closed. */
-function closeOpenFence(text: string): string {
-  if (!text.includes('```')) return text;
-  let inside = false;
-  for (const line of text.split('\n')) {
-    if (isFenceLine(line)) inside = !inside;
-  }
-
-  return inside ? `${text}\n\`\`\`` : text;
-}
-
 function kindOf(text: string): 'prose' | 'code' | 'table' {
   const lines = text.split('\n');
   if (isFenceLine(lines[0])) {
@@ -272,26 +281,27 @@ function kindOf(text: string): 'prose' | 'code' | 'table' {
 
 // ── Splitting an oversized block (first rule that applies) ─────────────────────────────────────
 
-/** Pieces of a fence or table split: every seam between them is synthetic. */
-function rewrapped(pieces: readonly string[]): Piece[] {
-  return pieces.map((text, i) => ({ text, detached: i > 0 }));
+/** Pieces of a split fence: every piece after the first is a detached continuation. */
+function fencePieces(pieces: readonly string[]): Piece[] {
+  return pieces.map((text, i) => ({ text, detached: i > 0, kind: 'code' }));
 }
 
-/** Pieces cut from the original text at whitespace: every seam is verbatim. */
-function cut(pieces: readonly string[]): Piece[] {
-  return pieces.map((text) => ({ text, detached: false }));
+/** Pieces cut from the original text: contiguous, unless nothing separates a piece from the previous one. */
+function cut(pieces: readonly Slice[]): Piece[] {
+  return pieces.map(({ text, glued }) => (glued ? { text, detached: true, glued } : { text, detached: false }));
 }
 
 function splitBlock(text: string): Piece[] {
   const lines = text.split('\n');
-  if (isSingleFence(lines)) return rewrapped(splitFence(lines));
-  if (isTableStart(lines)) return rewrapped(splitTable(lines));
+  if (isSingleFence(lines)) return fencePieces(splitFence(lines));
+  if (isTableStart(lines)) return splitTable(lines);
   if (lines.length > 1) return splitLines(lines);
   return cut(splitLongLine(text));
 }
 
+/** Entirely one fence: an opening fence line, no other fence line except, optionally, the last. */
 function isSingleFence(lines: readonly string[]): boolean {
-  if (lines.length < 2 || !isFenceLine(lines[0]) || !isFenceLine(lines[lines.length - 1])) return false;
+  if (lines.length < 2 || !isFenceLine(lines[0])) return false;
   for (let i = 1; i < lines.length - 1; i += 1) {
     if (isFenceLine(lines[i])) return false;
   }
@@ -299,13 +309,17 @@ function isSingleFence(lines: readonly string[]): boolean {
   return true;
 }
 
-/** Greedy grouping of lines into pieces whose newline-joined length stays within `budget`. */
-function groupLines(lines: readonly string[], budget: number): string[][] {
+/**
+ * Greedy grouping of lines into pieces whose newline-joined length stays within `budget`. The
+ * first group always takes at least `minFirst` lines (an opening fence line with the first code
+ * line; a header and separator with the first row), even when they exceed the budget together.
+ */
+function groupLines(lines: readonly string[], budget: number, minFirst = 1): string[][] {
   const groups: string[][] = [];
   let group: string[] = [];
   let length = 0;
-  for (const line of lines) {
-    if (group.length > 0 && length + 1 + line.length > budget) {
+  for (const [i, line] of lines.entries()) {
+    if (group.length > 0 && i >= minFirst && length + 1 + line.length > budget) {
       groups.push(group);
       group = [];
       length = 0;
@@ -319,23 +333,37 @@ function groupLines(lines: readonly string[], budget: number): string[][] {
   return groups;
 }
 
-/** Entirely one fence: split on line boundaries, each piece re-wrapped in the original fence. */
+/**
+ * Entirely one fence (closed or not): split on line boundaries into verbatim slices. The opening
+ * fence line stays with the first code line and a closing fence line with the last, so no piece is
+ * a bare fence line; no fence line is added to any piece.
+ */
 function splitFence(lines: readonly string[]): string[] {
-  const open = lines[0];
-  const close = lines[lines.length - 1];
-  const body = lines.slice(1, -1);
-  if (body.length === 0) return [lines.join('\n')];
-  const budget = Math.max(1, CHUNK_TARGET_CHARS - open.length - close.length - 2);
-  return groupLines(body, budget).map((group) => `${open}\n${group.join('\n')}\n${close}`);
+  const groups = groupLines(lines, CHUNK_TARGET_CHARS, 2);
+  const last = groups.at(-1);
+  const previous = groups.at(-2);
+  if (last && previous && last.length === 1 && isFenceLine(last[0]) && joinedLength(previous) + 1 + last[0].length <= CHUNK_MAX_CHARS) {
+    groups.splice(-2, 2, [...previous, ...last]);
+  }
+
+  return groups.map((group) => group.join('\n'));
 }
 
-/** Table: split by rows, each piece repeating the header row and separator. */
-function splitTable(lines: readonly string[]): string[] {
-  const [header, separator] = lines;
-  const rows = lines.slice(2);
-  if (rows.length === 0) return [lines.join('\n')];
-  const budget = Math.max(1, CHUNK_TARGET_CHARS - header.length - separator.length - 2);
-  return groupLines(rows, budget).map((group) => `${header}\n${separator}\n${group.join('\n')}`);
+/**
+ * Table: split by rows into verbatim slices. The header row and separator stay at the start of
+ * the first piece only; later pieces are plain runs of rows. A piece is a table when every line is
+ * a row (or blank), as `kindOf` decides for a whole table; otherwise it is classified by its text.
+ */
+function splitTable(lines: readonly string[]): Piece[] {
+  return groupLines(lines, CHUNK_TARGET_CHARS, 3).map((group, i) => {
+    const text = group.join('\n');
+    const rows = group.every((line) => !line.trim() || line.includes('|'));
+    return { text, detached: i > 0, ...(rows ? { kind: 'table' as const } : {}) };
+  });
+}
+
+function joinedLength(lines: readonly string[]): number {
+  return lines.reduce((sum, line) => sum + line.length, 0) + Math.max(0, lines.length - 1);
 }
 
 interface Unit {
@@ -394,7 +422,7 @@ function splitLines(lines: readonly string[]): Piece[] {
 
     if (unit.fence) {
       flushGroup();
-      pieces.push(...(isSingleFence(unit.lines) ? rewrapped(splitFence(unit.lines)) : cut([text])));
+      pieces.push(...(isSingleFence(unit.lines) ? fencePieces(splitFence(unit.lines)) : [{ text, detached: false }]));
       continue;
     }
 
@@ -415,8 +443,14 @@ function splitLines(lines: readonly string[]): Piece[] {
 
 const SENTENCE_END_ANY = new Set(['。', '！', '？']); // CJK sentence ends need no following space
 
+/** A slice of a line; `glued`: no whitespace before it in the line (see Piece.glued). */
+interface Slice {
+  readonly text: string;
+  readonly glued: boolean;
+}
+
 /** One long line of prose: split at sentence ends, then at whitespace as a last resort. */
-function splitLongLine(line: string): string[] {
+function splitLongLine(line: string): Slice[] {
   const sentences: [number, number][] = [];
   let start = skipWhitespace(line, 0);
   for (let i = start; i < line.length; i += 1) {
@@ -432,9 +466,9 @@ function splitLongLine(line: string): string[] {
 
   if (start < line.length) sentences.push([start, trimmedEnd(line, line.length)]);
 
-  const pieces: string[] = [];
+  const pieces: Slice[] = [];
   const pushWord = (from: number, to: number) => {
-    pieces.push(line.slice(from, to)); // a single word longer than the target stays whole
+    pieces.push(slice(line, from, to)); // a single word longer than the target stays whole
   };
   const splitSentence = (from: number, to: number) => {
     packRanges(line, wordRanges(line, from, to), pushWord, pieces); // last resort: whitespace
@@ -452,12 +486,12 @@ function packRanges(
   text: string,
   ranges: readonly [number, number][],
   oversize: (from: number, to: number) => void,
-  out: string[]
+  out: Slice[]
 ): void {
   let groupStart = -1;
   let groupEnd = -1;
   const flushGroup = () => {
-    if (groupStart >= 0) out.push(text.slice(groupStart, groupEnd));
+    if (groupStart >= 0) out.push(slice(text, groupStart, groupEnd));
     groupStart = -1;
   };
 
@@ -474,6 +508,10 @@ function packRanges(
   }
 
   flushGroup();
+}
+
+function slice(text: string, from: number, to: number): Slice {
+  return { text: text.slice(from, to), glued: from > 0 && !isWhitespace(text[from - 1]) };
 }
 
 function wordRanges(text: string, from: number, to: number): [number, number][] {
