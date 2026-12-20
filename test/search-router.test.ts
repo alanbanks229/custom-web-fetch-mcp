@@ -492,3 +492,19 @@ test('escalation: never beyond the deadline rule', async () => {
     await env.stop();
   }
 });
+
+test('router: metered responses are never cached: the same query twice is dispatched twice (amendment 2026-12-16)', async () => {
+  const env = await routedApp({ env: { WEB_SEARCH_GENERAL_PROVIDERS: 'exa,searxng' } });
+  try {
+    env.answer('exa', (res) => sendJson(res, 200, results('exa', 5)));
+    for (let i = 0; i < 2; i += 1) {
+      const out = (await callTool(env.baseUrl, 'web_search', { query: 'synthetic query', mode: 'discovery' })).structuredContent;
+      assert.equal(out.diagnostics.provider.used, 'exa');
+    }
+    assert.deepEqual(env.dispatched(), ['exa', 'exa']);
+    const completed = env.logLines.filter((line) => line.message === 'Search completed').map((line) => (line.meta as { cache: string }).cache);
+    assert.deepEqual(completed, ['miss', 'miss']);
+  } finally {
+    await env.stop();
+  }
+});
