@@ -36,6 +36,8 @@ npm run eval:typecheck                              # type-checks eval/ (it is o
 
 D (neural reranking) is added in M5-T3. All variants use the same pages and the same budgets.
 
+D needs the reranker model, provisioned explicitly with `npm run search:provision-model` (`-- --check` verifies without network). It downloads only the files pinned in `config/reranker-model.json` (repository, revision, size and SHA-256 per file) into `models/reranker/` (git-ignored). The manifest names the Apple Silicon file `onnx/model_qint8_arm64.onnx`. Another CPU architecture needs a different model file from the same repository and revision, and its own manifest entry with its measured size and hash; do not reuse the arm64 entry. (At this revision the `qint8_avx512` and `qint8_avx512_vnni` files happen to be byte-identical to the arm64 one, while `quint8_avx2` differs.)
+
 - **Search stage** (engine failures counted as misses): source recall (an `expectSources` substring appears in the fused candidate pool), source MRR, unresponsive engines.
 - **Retrieval stage**: pages read ÷ attempted (from the live run), expected source read.
 - **Evidence stage** (engine failures excluded): *answer-bearing* = tasks whose packed result holds a passage matching an answer pattern (`answerMode: "all"`: every pattern matched somewhere); MRR, nDCG@5 and P@5 over the presented passages sorted by rank, binary labels, nDCG's ideal computed from the relevant passages in that list; duplicate rate (pairs with token Jaccard ≥ 0.8); hosts (distinct evidence hosts); estimated tokens (`budget.estimated`); freshness (time-sensitive tasks: share of evidence sources dated inside the `freshness` window, `year` when unset).

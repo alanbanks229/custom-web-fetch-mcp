@@ -20,6 +20,7 @@
     "search:engines": "bash scripts/search.sh engines",
     "search:update": "bash scripts/search.sh update",
     "search:rollback": "bash scripts/search.sh rollback",
+    "search:provision-model": "node scripts/provision-reranker.mjs",
     "test:live": "node --test --import tsx live/searxng.live.ts",
     "search:usage": "node --no-warnings --import tsx src/cli/search-usage.ts",
     "search:engine-usage": "node --no-warnings --import tsx src/cli/searxng-engine-usage.ts",
