@@ -7,3 +7,4 @@ deploy/searxng/image.env.previous
 models/
 eval/snapshots/
 eval/answers/
+eval/private/

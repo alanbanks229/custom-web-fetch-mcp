@@ -25,6 +25,7 @@
     "search:engine-usage": "node --no-warnings --import tsx src/cli/searxng-engine-usage.ts",
     "eval:snapshot": "tsx eval/snapshot.ts",
     "eval:score": "tsx eval/score.ts",
+    "eval:hybrid": "node --no-warnings --import tsx eval/hybrid.ts",
     "eval:typecheck": "tsc -p tsconfig.eval.json"
   },
   "dependencies": {

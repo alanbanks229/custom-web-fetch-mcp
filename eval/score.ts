@@ -20,15 +20,19 @@ import { packDiscovery, packReading } from '../src/search/web-search.js';
 import {
   REPORTS_DIR,
   SNAPSHOTS_DIR,
+  SUPPLEMENTARY_TASKS_FILE,
   TASKS_FILE,
   loadTasks,
   parseFlags,
   parseSplit,
+  type EvalArm,
   type EvalTask,
   type SnapshotManifest,
   type Split,
   type SplitOption,
   type StoredDocument,
+  type TaskSet,
+  type TaskSetOption,
   type TaskSnapshot
 } from './common.js';
 import {
@@ -47,6 +51,16 @@ import {
   reciprocalRank,
   sensesCovered
 } from './metrics.js';
+import {
+  checkBudget,
+  checkCitations,
+  navigationalSuccess,
+  presented,
+  rubricMetrics,
+  type BudgetCheck,
+  type CitationResult,
+  type RubricMetrics
+} from './rubric.js';
 
 /**
  * `npm run eval:score` (M4-T5): replays ranking variants offline on a snapshot, with the real
@@ -154,7 +168,18 @@ export interface Replay {
   readonly replayMisses: readonly string[];
 }
 
-export async function replayTask(task: EvalTask, snapshot: TaskSnapshot, policy?: CandidatePolicy): Promise<Replay> {
+/**
+ * Live page reading for an in-memory replay (eval:hybrid): pages come from `documents` (a guarded,
+ * shared document service) instead of the snapshot's recorded pages, under the production timeouts.
+ */
+export interface LiveReading {
+  readonly documents: DocumentService;
+  readonly deadlineMs?: number;
+  readonly pageTimeoutMs?: number;
+  readonly pageCap?: number;
+}
+
+export async function replayTask(task: EvalTask, snapshot: TaskSnapshot, policy?: CandidatePolicy, live?: LiveReading): Promise<Replay> {
   const mode: SearchMode = task.args.mode ?? 'balanced';
   const profile = resolveModeProfiles()[mode];
   const includeDomains = normaliseDomains(task.args.includeDomains);
@@ -180,17 +205,17 @@ export async function replayTask(task: EvalTask, snapshot: TaskSnapshot, policy?
     }
   };
 
-  const { service, misses } = replayDocuments(snapshot);
+  const { service, misses } = live ? { service: live.documents, misses: [] as string[] } : replayDocuments(snapshot);
   let retrieval: RetrievalResult | undefined;
   if (ranked.length > 0) {
-    const deadline = createDeadline(profile.deadlineMs);
+    const deadline = createDeadline(live?.deadlineMs ?? profile.deadlineMs);
     try {
       retrieval = await retrievePages({
         selector,
         pages: REPLAY_MAX_PAGES,
         replacements: profile.replacements,
-        pageTimeoutMs: profile.pageTimeoutMs,
-        pageCap: PAGE_BODY_MAX_BYTES,
+        pageTimeoutMs: live?.pageTimeoutMs ?? profile.pageTimeoutMs,
+        pageCap: live?.pageCap ?? PAGE_BODY_MAX_BYTES,
         deadline,
         signal: deadline.signal,
         fetchPerHost: new KeyedSemaphore(PAGE_FETCHES_PER_HOST),
@@ -344,6 +369,13 @@ export interface VariantMetrics {
   readonly freshness?: number;
   readonly senses?: readonly string[];
   readonly hostsOk?: boolean;
+  /** Tasks with facets (both sets). */
+  readonly rubric?: RubricMetrics;
+  /** Navigational tasks: the expected source is among the listed sources. */
+  readonly navigational?: boolean;
+  /** Every variant but A (whose passages are search snippets, not page text). */
+  readonly citation?: CitationResult;
+  readonly budgetCheck?: BudgetCheck;
 }
 
 /** The ranked passage list a variant presents: evidence by rank (A: the listed sources' title and snippet). */
@@ -385,8 +417,48 @@ export function variantMetrics(task: EvalTask, result: WebSearchResult, variant:
   };
 }
 
+/** The text each evidence kind cites, from the replay's own pages and candidates. */
+export function citedTextFor(replay: Replay): (source: { url: string }, kind: string) => string | undefined {
+  const pages = new Map<string, string>();
+  for (const { document } of replay.reading?.retrieval?.pages ?? []) pages.set(document.finalUrl, document.markdown);
+  const candidates = new Map(replay.ranked.map((candidate) => [candidate.url, candidate]));
+  return (source, kind) => {
+    if (kind === 'page_passage') return pages.get(source.url);
+    const candidate = candidates.get(source.url);
+    if (!candidate) return undefined;
+    if (kind === 'provider_excerpt') return (candidate.excerpts ?? []).join('\n\n');
+    return candidate.snippet || candidate.excerpts?.[0];
+  };
+}
+
+/** Rubric, navigational success, citation accuracy (not for A) and the budget check of one packed result. */
+export function variantExtras(
+  task: EvalTask,
+  replay: Replay,
+  result: WebSearchResult,
+  variant: Variant,
+  limit: number,
+  asOf: Date
+): Pick<VariantMetrics, 'rubric' | 'navigational' | 'citation' | 'budgetCheck'> {
+  const rubric = rubricMetrics(task, presented(result, variant === 'A'), result.budget.estimated, asOf);
+  const navigational = navigationalSuccess(task, result);
+  return {
+    ...(rubric ? { rubric } : {}),
+    ...(navigational !== undefined ? { navigational } : {}),
+    ...(variant === 'A' ? {} : { citation: checkCitations(result, citedTextFor(replay)) }),
+    budgetCheck: checkBudget(result, limit)
+  };
+}
+
+/** A task is unsupported on an arm when it lists that arm in `unsupportedOn`. */
+export function isUnsupported(task: EvalTask, arm: EvalArm): boolean {
+  return task.unsupportedOn?.includes(arm) ?? false;
+}
+
 export interface TaskScore {
   readonly task: EvalTask;
+  /** No engine for this task's category on the scored arm: reported separately, never a success or a failure. */
+  readonly unsupported?: boolean;
   readonly status: 'ok' | 'engine_failure' | 'missing';
   readonly sourceRank?: number | null; // null: expected source not in the pool; undefined: no expectSources
   readonly unresponsive: number;
@@ -401,14 +473,23 @@ export interface TaskScore {
   readonly variants?: ReadonlyMap<number, ReadonlyMap<Variant, VariantMetrics>>;
 }
 
-export async function scoreTask(task: EvalTask, snapshot: TaskSnapshot | undefined, budgets: readonly number[], asOf: Date, policy?: CandidatePolicy): Promise<TaskScore> {
-  if (!snapshot) return { task, status: 'missing', unresponsive: 0, enginesUnresponsive: [], enginesAnswered: [], droppedBrave: 0, pagesAttempted: 0, pagesRead: 0, replayMisses: 0 };
+export async function scoreTask(
+  task: EvalTask,
+  snapshot: TaskSnapshot | undefined,
+  budgets: readonly number[],
+  asOf: Date,
+  policy?: CandidatePolicy,
+  arm: EvalArm = 'searxng'
+): Promise<TaskScore> {
+  const unsupported = isUnsupported(task, arm);
+  if (!snapshot) return { task, unsupported, status: 'missing', unresponsive: 0, enginesUnresponsive: [], enginesAnswered: [], droppedBrave: 0, pagesAttempted: 0, pagesRead: 0, replayMisses: 0 };
   const replay = await replayTask(task, snapshot, policy);
   const urls = replay.ranked.map((candidate) => candidate.url);
   const rank = firstExpectedSourceRank(urls, task.expectSources);
   const counts = (snapshot.live?.diagnostics as { counts?: { pagesAttempted?: number; pagesFetched?: number } } | undefined)?.counts;
   const common = {
     task,
+    unsupported,
     sourceRank: task.expectSources.length === 0 ? undefined : (rank ?? null),
     unresponsive: snapshot.enginesUnresponsive.length,
     enginesUnresponsive: snapshot.enginesUnresponsive,
@@ -423,7 +504,10 @@ export async function scoreTask(task: EvalTask, snapshot: TaskSnapshot | undefin
   const variants = new Map<number, Map<Variant, VariantMetrics>>();
   for (const budget of budgets) {
     const perVariant = new Map<Variant, VariantMetrics>();
-    for (const variant of VARIANTS) perVariant.set(variant, variantMetrics(task, await buildVariant(replay, variant, budget), variant, asOf));
+    for (const variant of VARIANTS) {
+      const result = await buildVariant(replay, variant, budget);
+      perVariant.set(variant, { ...variantMetrics(task, result, variant, asOf), ...variantExtras(task, replay, result, variant, budget, asOf) });
+    }
     variants.set(budget, perVariant);
   }
 
@@ -446,6 +530,8 @@ export interface ScoreOptions {
   /** Tests only: fixture hostnames. */
   readonly policy?: CandidatePolicy;
   readonly tasksFileCommit?: string | null;
+  /** The arm the snapshot represents (stored snapshots are SearXNG-only). */
+  readonly arm?: EvalArm;
 }
 
 export interface ScoreOutput {
@@ -473,8 +559,9 @@ export async function scoreSnapshot(options: ScoreOptions): Promise<ScoreOutput>
   const asOf = new Date(`${manifest.date}T23:59:59Z`);
   const selected = options.tasks.filter((task) => split === 'all' || task.split === split);
   const scores: TaskScore[] = [];
-  for (const task of selected) scores.push(await scoreTask(task, snapshots.get(task.id), budgets, asOf, options.policy));
-  return { markdown: renderReport({ manifest, scores, budgets, split, tasksFileCommit: options.tasksFileCommit }), scores, manifest };
+  const arm = options.arm ?? 'searxng';
+  for (const task of selected) scores.push(await scoreTask(task, snapshots.get(task.id), budgets, asOf, options.policy, arm));
+  return { markdown: renderReport({ manifest, scores, budgets, split, arm, tasksFileCommit: options.tasksFileCommit }), scores, manifest };
 }
 
 const fmt = (value: number | undefined | null, digits = 2) => (value === undefined || value === null || Number.isNaN(value) ? '–' : value.toFixed(digits));
@@ -488,22 +575,56 @@ function renderReport(args: {
   scores: readonly TaskScore[];
   budgets: readonly number[];
   split: SplitOption;
+  arm: EvalArm;
   tasksFileCommit?: string | null;
 }): string {
   const { manifest, scores, budgets, split } = args;
-  const splits: Split[] = split === 'all' ? ['dev', 'heldout'] : [split];
-  const gateBudget = budgets.includes(GATE_BUDGET) ? GATE_BUDGET : budgets[Math.floor(budgets.length / 2)];
   const draft = scores.filter((score) => score.task.labelStatus !== 'frozen').length;
+  const sets = TASK_SETS.map((set) => ({ set, scores: scores.filter((score) => (score.task.set ?? 'core') === set) })).filter((entry) => entry.scores.length > 0);
+  const summary = (group: readonly TaskScore[]) =>
+    `${group.length} task(s); engine failures: ${group.filter((s) => s.status === 'engine_failure').length} (excluded from ranking comparisons; ${group.filter((s) => s.status === 'engine_failure' && s.unsupported).length} of them on unsupported tasks); unsupported on ${args.arm}: ${group.filter((s) => s.unsupported).length}; missing from snapshot: ${group.filter((s) => s.status === 'missing').length}`;
   const out: string[] = [];
 
   out.push(`# Evaluation report — snapshot ${manifest.date}`, '');
   out.push(
     `- Snapshot: \`${manifest.date}\`, code \`${manifest.code.commit ?? 'unknown'}\`${manifest.code.dirty ? ' (dirty)' : ''}, SearXNG ${manifest.searxng.version ?? 'unknown'}, ${manifest.searxng.engines.length} engines enabled`,
     `- Task file: ${args.tasksFileCommit ? `commit \`${args.tasksFileCommit}\`` : 'commit unknown'}; labels not frozen: ${draft} of ${scores.length}${draft ? ' — **numbers are not valid for decisions until the labels are frozen**' : ''}`,
-    `- Split: ${split}. Budgets: ${budgets.join(', ')}. Provider: SearXNG only; Brave-only results excluded before the pipeline; no metered provider.`,
-    `- Tasks scored: ${scores.length}; engine failures: ${scores.filter((s) => s.status === 'engine_failure').length} (excluded from ranking comparisons); missing from snapshot: ${scores.filter((s) => s.status === 'missing').length}`,
+    `- Split: ${split}. Budgets: ${budgets.join(', ')}. Provider: SearXNG only; Brave-only results excluded before the pipeline; no metered provider. Arm scored: ${args.arm}.`,
+    ...sets.map((entry) => `- ${SET_LABEL[entry.set]}: ${summary(entry.scores)}. Sets are reported separately, never pooled.`),
     ''
   );
+
+  for (const entry of sets) {
+    if (entry.set === 'core') out.push(renderCore({ ...args, scores: entry.scores }));
+    else out.push(renderSupplementary({ ...args, scores: entry.scores }));
+  }
+
+  return out.join('\n');
+}
+
+const TASK_SETS: readonly TaskSet[] = ['core', 'supplementary'];
+const SET_LABEL: Readonly<Record<TaskSet, string>> = { core: 'Core set', supplementary: 'Supplementary set' };
+
+type RenderArgs = { manifest: SnapshotManifest; scores: readonly TaskScore[]; budgets: readonly number[]; split: SplitOption; arm: EvalArm };
+
+function gateBudgetOf(budgets: readonly number[]): number {
+  return budgets.includes(GATE_BUDGET) ? GATE_BUDGET : budgets[Math.floor(budgets.length / 2)];
+}
+
+function splitsOf(split: SplitOption): Split[] {
+  return split === 'all' ? ['dev', 'heldout'] : [split];
+}
+
+/**
+ * The core report: the M4-T5 sections computed exactly as pre-registered (every task, unsupported ones
+ * included and marked; the G4 rule counts tasks with answer patterns that were not engine failures),
+ * then a separate, non-gating G4 line without unsupported tasks, then the new sections.
+ */
+function renderCore(args: RenderArgs): string {
+  const { manifest, scores, budgets } = args;
+  const splits = splitsOf(args.split);
+  const gateBudget = gateBudgetOf(budgets);
+  const out: string[] = [];
 
   // Engine status.
   out.push('## Engine status', '');
@@ -623,6 +744,32 @@ function renderReport(args: {
     ),
     ''
   );
+  // Not gating (G4 is the table above): the same counts without tasks unsupported on this arm.
+  const unsupportedScorable = scores.filter((g) => g.unsupported && g.status === 'ok' && g.variants?.get(gateBudget)?.get('C')?.hasAnswer !== null);
+  if (scores.some((g) => g.unsupported)) {
+    out.push(
+      `Not gating: the same counts without tasks unsupported on ${args.arm} (${scores.filter((g) => g.unsupported).map((g) => g.task.id).join(', ')}).`,
+      '',
+      table(
+        ['Split', 'Scorable tasks', 'A', 'B', 'C', 'C − A', 'C − B'],
+        splits.map((s) => {
+          const group = scores.filter((g) => !g.unsupported && g.task.split === s && g.status === 'ok' && g.variants?.get(gateBudget)?.get('C')?.hasAnswer !== null);
+          const [a, b, c] = [count(group, 'A', gateBudget), count(group, 'B', gateBudget), count(group, 'C', gateBudget)];
+          return [s, group.length, a, b, c, c - a, c - b];
+        })
+      ),
+      ''
+    );
+  }
+  if (unsupportedScorable.length > 0) {
+    out.push(
+      `Unsupported on ${args.arm}, included in G4 above (answer-bearing A/B/C at ${gateBudget}): ` +
+        unsupportedScorable
+          .map((g) => `${g.task.id} ${(['A', 'B', 'C'] as const).map((v) => (g.variants?.get(gateBudget)?.get(v)?.hasAnswer ? 'yes' : 'no')).join('/')}`)
+          .join('; '),
+      ''
+    );
+  }
 
   out.push('## Navigation penalty (C with NAV_PENALTY on vs C0 off)', '', 'Keep it on only if no task loses its answer-bearing passage and at least as many tasks improve in first-relevant rank as get worse.', '');
   out.push(
@@ -705,7 +852,7 @@ function renderReport(args: {
             return [
               g.task.id,
               g.task.category,
-              g.status,
+              g.unsupported ? `${g.status} (unsupported)` : g.status,
               g.sourceRank === undefined ? 'any' : g.sourceRank === null ? 'not found' : g.sourceRank,
               g.status === 'ok' ? g.pagesRead : '',
               ...VARIANTS.map(cell),
@@ -719,16 +866,224 @@ function renderReport(args: {
     );
   }
 
+  out.push(renderExtras({ ...args, label: SET_LABEL.core }));
+  return out.join('\n');
+}
+
+/** The supplementary report: engine status, retrieval, the rubric per task, then the shared sections. */
+function renderSupplementary(args: RenderArgs): string {
+  const { scores } = args;
+  const splits = splitsOf(args.split);
+  const gateBudget = gateBudgetOf(args.budgets);
+  const scored = scores.filter((score) => !score.unsupported);
+  const label = SET_LABEL.supplementary;
+  const out: string[] = [`## ${label}`, '', 'Rubric-scored tasks (`X-`). Reported on their own; no number here is pooled with the core set.', ''];
+
+  out.push(`## ${label}: engine status and retrieval`, '', 'Unsupported tasks excluded. Pages as read by the live snapshot run.', '');
+  out.push(
+    table(
+      ['Split', 'Tasks', 'Engine-failure tasks', 'Mean unresponsive engines', 'Pages attempted', 'Pages read', 'Fetch success'],
+      splits.map((s) => {
+        const group = scored.filter((g) => g.task.split === s && g.status !== 'missing');
+        const ok = group.filter((g) => g.status === 'ok');
+        const attempted = ok.reduce((sum, g) => sum + g.pagesAttempted, 0);
+        const read = ok.reduce((sum, g) => sum + g.pagesRead, 0);
+        return [s, group.length, group.filter((g) => g.status === 'engine_failure').map((g) => g.task.id).join(', ') || 'none', fmt(mean(group.map((g) => g.unresponsive))), attempted, read, attempted ? fmt(read / attempted) : '–'];
+      })
+    ),
+    ''
+  );
+
+  out.push(`## ${label}: per task (budget ${gateBudget}, variant C)`, '', 'Facets covered of total, sides present, distinct registrable domains, distinct source types, freshness, primary-source share, tokens per covered facet.', '');
+  for (const s of splits) {
+    out.push(`### ${s}`, '');
+    out.push(
+      table(
+        ['Task', 'Category', 'Status', 'Facets', 'Sides', 'Domains', 'Types', 'Freshness', 'Primary share', 'Tokens / facet', 'Facets (A)'],
+        scores
+          .filter((g) => g.task.split === s)
+          .map((g) => {
+            const c = g.variants?.get(gateBudget)?.get('C')?.rubric;
+            const a = g.variants?.get(gateBudget)?.get('A')?.rubric;
+            return [
+              g.task.id,
+              g.task.category,
+              g.unsupported ? `${g.status} (unsupported)` : g.status,
+              c ? `${c.facetsCovered}/${c.facets}` : '',
+              c?.sidesPresent ?? '',
+              c ? c.domains : '',
+              c ? c.sourceTypes : '',
+              c?.freshness === undefined ? '' : fmt(c.freshness),
+              c ? fmt(c.primaryShare) : '',
+              c ? fmt(c.tokensPerFacet, 0) : '',
+              a ? `${a.facetsCovered}/${a.facets}` : ''
+            ];
+          })
+      ),
+      ''
+    );
+  }
+
+  out.push(renderExtras({ ...args, label }));
+  return out.join('\n');
+}
+
+/** Sections both sets get: unsupported tasks, navigational tasks, rubric, citation accuracy, token budget. */
+function renderExtras(args: RenderArgs & { label: string }): string {
+  const { scores, budgets, label } = args;
+  const splits = splitsOf(args.split);
+  const scored = scores.filter((score) => !score.unsupported && score.status === 'ok' && score.variants);
+  const at = (g: TaskScore, budget: number, variant: Variant) => g.variants?.get(budget)?.get(variant);
+  const out: string[] = [];
+
+  out.push(
+    `## ${label}: unsupported tasks`,
+    '',
+    label === SET_LABEL.core
+      ? `Tasks with no engine for their category on arm \`${args.arm}\`. The pre-registered core sections and Gate G4 above keep them, marked "(unsupported)", as the rule was registered; the non-gating line under G4 and the sections below leave them out.`
+      : `Tasks with no engine for their category on arm \`${args.arm}\`: counted here only, excluded from success and failure counts.`,
+    '',
+    table(
+      ['Split', 'Unsupported', 'Tasks'],
+      splits.map((s) => {
+        const group = scores.filter((g) => g.task.split === s && g.unsupported);
+        return [s, group.length, group.map((g) => g.task.id).join(', ') || 'none'];
+      })
+    ),
+    ''
+  );
+
+  const navigational = scored.filter((g) => g.task.navigational);
+  if (navigational.length > 0) {
+    out.push(`## ${label}: navigational tasks`, '', 'Success: the expected source is among the listed sources.', '');
+    out.push(
+      table(
+        ['Split', 'Budget', ...VARIANTS],
+        splits.flatMap((s) =>
+          budgets.map((budget) => {
+            const group = navigational.filter((g) => g.task.split === s);
+            return [s, budget, ...VARIANTS.map((variant) => pct(group.filter((g) => at(g, budget, variant)?.navigational === true).length, group.length))];
+          })
+        )
+      ),
+      ''
+    );
+  }
+
+  const faceted = scored.filter((g) => g.task.facets?.length);
+  if (faceted.length > 0) {
+    out.push(
+      `## ${label}: rubric (tasks with facets)`,
+      '',
+      'Means over tasks with facets (unsupported and engine failures excluded). Facet coverage: facets whose pattern matches a presented passage ÷ facets. Sides: positions present (0–2; tasks with sides). Domains: distinct registrable domains among evidence sources. Types: distinct source types (primary = the task\'s primary domains; community/blog by the table in eval/rubric.ts; else other). Freshness: dated evidence sources inside `windowDays` (tasks with a window and a dated source). Tokens / facet: estimated tokens ÷ covered facets (tasks covering none are counted in "none covered").',
+      ''
+    );
+    for (const s of splits) {
+      for (const budget of budgets) {
+        const group = faceted.filter((g) => g.task.split === s);
+        if (group.length === 0) continue;
+        out.push(`### ${label}: ${s} — budget ${budget}`, '');
+        out.push(
+          table(
+            ['Variant', 'Tasks', 'Facet coverage', 'Sides present', 'Domains', 'Types', 'Freshness', 'Primary share', 'Tokens / facet', 'None covered'],
+            VARIANTS.map((variant) => {
+              const rubrics = group.map((g) => at(g, budget, variant)?.rubric).filter((r): r is RubricMetrics => !!r);
+              const sides = rubrics.map((r) => r.sidesPresent).filter((v): v is number => typeof v === 'number');
+              const fresh = rubrics.map((r) => r.freshness).filter((v): v is number => typeof v === 'number');
+              const primary = rubrics.map((r) => r.primaryShare).filter((v): v is number => typeof v === 'number');
+              const perFacet = rubrics.map((r) => r.tokensPerFacet).filter((v): v is number => typeof v === 'number');
+              return [
+                variant,
+                rubrics.length,
+                fmt(mean(rubrics.map((r) => r.facetCoverage))),
+                sides.length ? `${fmt(mean(sides))} (n=${sides.length})` : '–',
+                fmt(mean(rubrics.map((r) => r.domains)), 1),
+                fmt(mean(rubrics.map((r) => r.sourceTypes)), 1),
+                fresh.length ? `${fmt(mean(fresh))} (n=${fresh.length})` : '–',
+                primary.length ? fmt(mean(primary)) : '–',
+                perFacet.length ? fmt(mean(perFacet), 0) : '–',
+                rubrics.length - perFacet.length
+              ];
+            })
+          ),
+          ''
+        );
+      }
+    }
+  }
+
+  out.push(
+    `## ${label}: citation accuracy`,
+    '',
+    'Each evidence passage must occur verbatim (whitespace normalised) in the converted page it cites (provider excerpts: in the excerpt text; snippets: in the snippet). A presents search snippets: n/a.',
+    ''
+  );
+  const violations: (string | number)[][] = [];
+  out.push(
+    table(
+      ['Split', 'Budget', ...VARIANTS],
+      splits.flatMap((s) =>
+        budgets.map((budget) => [
+          s,
+          budget,
+          ...VARIANTS.map((variant) => {
+            if (variant === 'A') return 'n/a';
+            let checked = 0;
+            let verbatim = 0;
+            for (const g of scored.filter((score) => score.task.split === s)) {
+              const citation = at(g, budget, variant)?.citation;
+              if (!citation) continue;
+              checked += citation.checked;
+              verbatim += citation.verbatim;
+              for (const v of citation.violations) violations.push([g.task.id, budget, variant, v.evidence, v.kind, v.reason]);
+            }
+            return pct(verbatim, checked);
+          })
+        ])
+      )
+    ),
+    ''
+  );
+  out.push(violations.length ? table(['Task', 'Budget', 'Variant', 'Evidence', 'Kind', 'Reason'], violations) : 'No citation violations.', '');
+
+  const over: (string | number)[][] = [];
+  let results = 0;
+  for (const g of scored) {
+    for (const budget of budgets) {
+      for (const variant of VARIANTS) {
+        const check = at(g, budget, variant)?.budgetCheck;
+        if (!check) continue;
+        results += 1;
+        if (!check.ok) over.push([g.task.id, budget, variant, check.estimated, check.measured]);
+      }
+    }
+  }
+  out.push(`## ${label}: token budget check`, '', `Packed results checked: ${results}; over budget (estimated or re-measured): ${over.length}.`, '');
+  if (over.length) out.push(table(['Task', 'Budget', 'Variant', 'Estimated', 'Measured'], over), '');
   return out.join('\n');
 }
 
 // ── Command line ──────────────────────────────────────────────────────────────────────────────
 
-const HELP = `Usage: npm run eval:score -- [--snapshot YYYY-MM-DD] [--budgets 800,2500,6000] [--split dev|heldout|all] [--allow-draft]
+const HELP = `Usage: npm run eval:score -- [--snapshot NAME] [--budgets 800,2500,6000] [--split dev|heldout|all] [--set core|supplementary|all] [--allow-draft]
 
 Replays variants A, B, C, C0 (C without the navigation penalty) and E offline on a snapshot and
-writes eval/reports/<snapshot date>[-<split>].md. Makes no network request.
-Refuses to score while any task label is not frozen, unless --allow-draft is given.`;
+writes eval/reports/<snapshot>[-<set>][-<split>].md. Makes no network request.
+--snapshot is a directory under eval/snapshots (default: the latest dated one; e.g. 2026-12-20-hybrid-s).
+--set (default all) chooses the task files; core and supplementary are reported separately, never pooled.
+Refuses to score while any selected task label is not frozen, unless --allow-draft is given.`;
+
+/** `--set`: core, supplementary or all (default). */
+export function parseSet(value: string | true | undefined): TaskSetOption {
+  if (value === undefined) return 'all';
+  if (value === 'core' || value === 'supplementary' || value === 'all') return value;
+  throw new Error('--set must be core, supplementary or all');
+}
+
+/** Report file name: the snapshot name, then the set and split when they are not "all". */
+export function reportName(snapshot: string, set: TaskSetOption, split: SplitOption): string {
+  return `${snapshot}${set === 'all' ? '' : `-${set}`}${split === 'all' ? '' : `-${split}`}.md`;
+}
 
 function latestSnapshot(dir: string): string | undefined {
   if (!existsSync(dir)) return undefined;
@@ -738,7 +1093,7 @@ function latestSnapshot(dir: string): string | undefined {
 async function main(): Promise<number> {
   let flags: Record<string, string | true>;
   try {
-    flags = parseFlags(process.argv.slice(2), { snapshot: 'value', budgets: 'value', split: 'value', 'allow-draft': 'boolean', help: 'boolean' });
+    flags = parseFlags(process.argv.slice(2), { snapshot: 'value', budgets: 'value', split: 'value', set: 'value', 'allow-draft': 'boolean', help: 'boolean' });
   } catch (error) {
     console.error((error as Error).message);
     return 2;
@@ -749,7 +1104,16 @@ async function main(): Promise<number> {
     return 0;
   }
 
-  const split = parseSplit(flags.split);
+  let split: SplitOption;
+  let set: TaskSetOption;
+  try {
+    split = parseSplit(flags.split);
+    set = parseSet(flags.set);
+  } catch (error) {
+    console.error((error as Error).message);
+    return 2;
+  }
+
   const budgets = typeof flags.budgets === 'string' ? flags.budgets.split(',').map((value) => Number.parseInt(value.trim(), 10)) : [...DEFAULT_BUDGETS];
   if (budgets.some((value) => !Number.isInteger(value) || value < 600 || value > 50_000)) {
     console.error('--budgets must be whole numbers between 600 and 50000');
@@ -762,7 +1126,7 @@ async function main(): Promise<number> {
     return 2;
   }
 
-  const tasks = loadTasks();
+  const tasks = loadTasks({ set });
   const notFrozen = tasks.filter((task) => task.labelStatus !== 'frozen');
   if (notFrozen.length > 0 && !flags['allow-draft']) {
     console.error(
@@ -774,14 +1138,15 @@ async function main(): Promise<number> {
 
   let tasksFileCommit: string | null = null;
   try {
-    tasksFileCommit = execFileSync('git', ['log', '-1', '--format=%H', '--', TASKS_FILE], { cwd: path.dirname(TASKS_FILE), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
+    const files = set === 'core' ? [TASKS_FILE] : set === 'supplementary' ? [SUPPLEMENTARY_TASKS_FILE] : [TASKS_FILE, SUPPLEMENTARY_TASKS_FILE];
+    tasksFileCommit = execFileSync('git', ['log', '-1', '--format=%H', '--', ...files], { cwd: path.dirname(TASKS_FILE), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
   } catch {
     tasksFileCommit = null;
   }
 
   const { markdown } = await scoreSnapshot({ snapshotDir: path.join(SNAPSHOTS_DIR, date), tasks, budgets, split, tasksFileCommit });
   mkdirSync(REPORTS_DIR, { recursive: true });
-  const file = path.join(REPORTS_DIR, `${date}${split === 'all' ? '' : `-${split}`}.md`);
+  const file = path.join(REPORTS_DIR, reportName(date, set, split));
   writeFileSync(file, `${markdown}\n`);
   console.log(`Report written: ${file}`);
   return 0;

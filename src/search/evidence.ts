@@ -60,9 +60,12 @@ export function jaccard(a: ReadonlySet<string>, b: ReadonlySet<string>): number 
 
 /**
  * Returns the selected passages in **selection order** (best choice first). Adjacent selected
- * passages of one source (consecutive `index`) are merged into one entry at the position of the
- * earliest-selected member: text joined by a blank line, the better rank, `firstIndex` of the
- * first chunk.
+ * passages of one source (consecutive `index`, and contiguous in the source: the later one is not
+ * `detached`) are merged into one entry at the position of the earliest-selected member: text
+ * joined by a blank line, the better rank, `firstIndex` of the first chunk. Only whitespace lies
+ * between merged chunks on the page, so the merged text stays a verbatim span of it (modulo
+ * whitespace). Chunks separated by a heading line stay separate passages with their own heading
+ * path.
  */
 export function selectEvidence(ranked: readonly ScoredChunk[], options: EvidenceOptions): SelectedPassage[] {
   const pool: PoolEntry[] = [];
@@ -149,8 +152,8 @@ function single(entry: PoolEntry, corroboratedBy: readonly number[]): SelectedPa
 }
 
 function mergeAdjacent(picked: readonly Picked[]): SelectedPassage[] {
-  // Runs of consecutive indices within a source, each keyed by the selection position of its
-  // earliest-selected member.
+  // Runs of consecutive, contiguous indices within a source, each keyed by the selection position
+  // of its earliest-selected member.
   const bySource = new Map<number, { picked: Picked; order: number }[]>();
   picked.forEach((item, order) => {
     const list = bySource.get(item.entry.chunk.sourceIndex) ?? [];
@@ -180,7 +183,8 @@ function mergeAdjacent(picked: readonly Picked[]): SelectedPassage[] {
 
     for (const item of list) {
       const last = run.at(-1);
-      if (last && item.picked.entry.chunk.index !== last.picked.entry.chunk.index + 1) flush();
+      const chunk = item.picked.entry.chunk;
+      if (last && (chunk.index !== last.picked.entry.chunk.index + 1 || chunk.detached === true)) flush();
       run.push(item);
     }
 
