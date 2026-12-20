@@ -3,10 +3,11 @@
  *
  * - LRU by access, expiry checked on read, no timers, nothing written to disk.
  * - Bounded by entry count and, optionally, by a total weight.
- * - `getOrLoad` coalesces concurrent loads of one key. The shared load is not tied to any caller's
- *   signal (it is bounded by its own timeout and size cap); a waiter whose signal aborts stops waiting
- *   at once, and the load carries on for the others. A rejected load is never cached, and `ttlFor`
- *   returning `undefined` means "do not cache".
+ * - `getOrLoad` coalesces concurrent loads of one key. The shared load is not tied to any one
+ *   caller's signal: a waiter whose signal aborts stops waiting at once and the load carries on for
+ *   the others; when every waiter has stopped waiting (and none waits without a signal), the load's
+ *   own signal aborts, so no background work outlives the searches that wanted it. A rejected load
+ *   is never cached, and `ttlFor` returning `undefined` means "do not cache".
  *
  * What may be stored is decided by the callers: metered provider responses are never cached
  * (amendment 2026-12-16), keys of query-derived entries are hashes, and document entries hold
@@ -31,7 +32,7 @@ export interface TtlCacheHandle<V> {
   getOrLoad(
     key: string,
     ttlFor: (value: V) => number | undefined,
-    load: () => Promise<V>,
+    load: (signal: AbortSignal) => Promise<V>,
     waiterSignal?: AbortSignal,
     maxAgeMs?: number
   ): Promise<V>;
@@ -58,7 +59,14 @@ export function createTtlCache<V>(options: TtlCacheOptions<V>): TtlCacheHandle<V
   const maxWeight = options.maxWeight ?? Number.POSITIVE_INFINITY;
   const weigh = options.weigh ?? (() => 0);
   const entries = new Map<string, Entry<V>>();
-  const inflight = new Map<string, Promise<V>>();
+  interface Inflight {
+    readonly promise: Promise<V>;
+    readonly controller: AbortController;
+    /** Waiters with a signal still waiting; `pinned` once any waiter has no signal. */
+    waiting: number;
+    pinned: boolean;
+  }
+  const inflight = new Map<string, Inflight>();
   let weight = 0;
   let hits = 0;
   let misses = 0;
@@ -100,11 +108,23 @@ export function createTtlCache<V>(options: TtlCacheOptions<V>): TtlCacheHandle<V
     }
   };
 
-  const waitFor = (shared: Promise<V>, signal?: AbortSignal): Promise<V> => {
-    if (!signal) return shared;
-    if (signal.aborted) return Promise.reject(abortReason(signal));
+  const waitFor = (entry: Inflight, signal?: AbortSignal): Promise<V> => {
+    const shared = entry.promise;
+    if (!signal) {
+      entry.pinned = true;
+      return shared;
+    }
+    if (signal.aborted) {
+      release(entry);
+      return Promise.reject(abortReason(signal));
+    }
+    entry.waiting += 1;
     return new Promise<V>((resolve, reject) => {
-      const onAbort = () => reject(abortReason(signal));
+      const onAbort = () => {
+        entry.waiting -= 1;
+        release(entry);
+        reject(abortReason(signal));
+      };
       signal.addEventListener('abort', onAbort, { once: true });
       shared.then(
         (value) => {
@@ -117,6 +137,11 @@ export function createTtlCache<V>(options: TtlCacheOptions<V>): TtlCacheHandle<V
         }
       );
     });
+  };
+
+  /** Nobody waits any more: stop the shared load. */
+  const release = (entry: Inflight) => {
+    if (!entry.pinned && entry.waiting <= 0) entry.controller.abort(new DOMException('No caller is waiting for this load.', 'AbortError'));
   };
 
   return {
@@ -142,26 +167,28 @@ export function createTtlCache<V>(options: TtlCacheOptions<V>): TtlCacheHandle<V
       }
 
       const running = inflight.get(key);
-      if (running) {
+      if (running && !running.controller.signal.aborted) {
         coalesced += 1;
         return waitFor(running, waiterSignal);
       }
 
       misses += 1;
+      const controller = new AbortController();
       const shared = (async () => {
         try {
-          const value = await load();
+          const value = await load(controller.signal);
           const ttl = ttlFor(value);
           if (ttl !== undefined) set(key, value, ttl);
           return value;
         } finally {
-          inflight.delete(key);
+          if (inflight.get(key)?.controller === controller) inflight.delete(key);
         }
       })();
-      inflight.set(key, shared);
+      const entry: Inflight = { promise: shared, controller, waiting: 0, pinned: false };
+      inflight.set(key, entry);
       // A shared load nobody waits for any more must not surface as an unhandled rejection.
       shared.catch(() => undefined);
-      return waitFor(shared, waiterSignal);
+      return waitFor(entry, waiterSignal);
     },
     stats() {
       return { entries: entries.size, weight, hits, misses, coalesced };

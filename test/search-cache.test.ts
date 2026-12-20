@@ -221,7 +221,52 @@ test('document cache: concurrent reads share one fetch that no single search can
   release();
   assert.equal((await b).requestedUrl, 'https://a.example.com/p');
   assert.equal(signals.length, 1);
-  assert.equal(signals[0], undefined, 'the shared fetch is not tied to a caller signal');
+  assert.notEqual(signals[0], quitter.signal, 'the shared fetch is not tied to a caller signal');
+  assert.equal(signals[0]?.aborted, false, 'one search quitting does not stop it for the other');
+});
+
+test('document cache: a shared fetch is aborted once no search waits for it (no background work past the limits)', async () => {
+  const cache = createTtlCache<RetrievedDocument>({ maxEntries: 8 });
+  const signals: AbortSignal[] = [];
+  const inner = (req: DocumentRequest) =>
+    new Promise<RetrievedDocument>((_resolve, reject) => {
+      signals.push(req.signal as AbortSignal);
+      req.signal?.addEventListener('abort', () => reject(new WebFetchError('ABORTED', 'aborted')), { once: true });
+    });
+  const service = createCachingDocuments(inner, { cache }).forSearch({});
+  const a = new AbortController();
+  const b = new AbortController();
+  const first = service(request('https://a.example.com/p', { signal: a.signal }));
+  const second = service(request('https://a.example.com/p', { signal: b.signal }));
+  a.abort(new Error('a stopped'));
+  await assert.rejects(first);
+  assert.equal(signals[0].aborted, false, 'still wanted by the second search');
+  b.abort(new Error('b stopped'));
+  await assert.rejects(second);
+  assert.equal(signals[0].aborted, true, 'nobody waits: the fetch is aborted');
+  assert.equal(cache.stats().entries, 0, 'an aborted load is not cached');
+
+  // The next search for the page starts a fresh fetch.
+  const c = new AbortController();
+  const third = service(request('https://a.example.com/p', { signal: c.signal }));
+  assert.equal(signals.length, 2);
+  c.abort();
+  await assert.rejects(third);
+});
+
+test('document cache: a hit for another spelling of the URL re-checks robots.txt for the URL asked for', async () => {
+  const checked: string[] = [];
+  const robots: RobotsGate = {
+    async assertAllowed(url) {
+      checked.push(url.href);
+      if (url.hostname === 'example.com') throw new WebFetchError('ACCESS_DENIED', 'robots');
+    }
+  };
+  const h = harness({ robots });
+  const service = h.documents.forSearch({});
+  await service(request('https://www.example.com/private'));
+  await assert.rejects(service(request('https://example.com/private/')), (error: unknown) => error instanceof WebFetchError && error.type === 'ACCESS_DENIED');
+  assert.ok(checked.includes('https://example.com/private/'), 'the requested spelling was checked');
 });
 
 test('document cache: an unparsable URL bypasses the cache and fails in the guarded path', async () => {

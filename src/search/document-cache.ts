@@ -13,7 +13,8 @@ import { DOCUMENT_CACHE_TTL_MS, type TtlCacheHandle } from './cache.js';
  * - Only documents this server fetched through the guarded document service are stored (never
  *   provider payloads), in memory, for 600 s.
  * - Concurrent reads of one page share one fetch, which is not tied to any one search's
- *   cancellation (05 — Caching); a search that stops waiting does not stop it for the others.
+ *   cancellation (05 — Caching); a search that stops waiting does not stop it for the others, and
+ *   the fetch is aborted once no search waits for it (so it never outlives the per-host limits).
  * - A cache hit is re-checked before it is served: the URL policy for search candidates and URL
  *   syntax for both the requested and the final URL, and robots.txt for both (through the same
  *   process-wide robots policy as the fetch path, which caches per origin). DNS is not re-resolved:
@@ -37,7 +38,9 @@ export function createCachingDocuments(
 
   const recheck = async (document: RetrievedDocument, request: DocumentRequest) => {
     const deadline = Date.now() + request.timeoutMs;
-    for (const value of new Set([document.requestedUrl, document.finalUrl])) {
+    // The URL asked for now (it may differ from the cached one in `www.`, a trailing slash or tracking
+    // parameters), the URL first read and the final URL all pass the policy and robots.txt.
+    for (const value of new Set([request.url, document.requestedUrl, document.finalUrl])) {
       const url = validateUrlInput(value);
       if (!policy.accept(url)) throw new WebFetchError('UNSAFE_URL', 'The cached page URL is not allowed for search.');
       if (options.robots) await options.robots.assertAllowed(url, { signal: request.signal, deadline });
@@ -68,9 +71,9 @@ export function createCachingDocuments(
           return copy;
         }
 
-        // The shared load runs without any caller's signal: it is bounded by its own timeout and size cap.
+        // The shared load runs on its own signal, aborted when no search waits for it any more.
         const { signal, ...shared } = request;
-        return options.cache.getOrLoad(key, () => DOCUMENT_CACHE_TTL_MS, () => inner(shared), signal, maxAgeMs);
+        return options.cache.getOrLoad(key, () => DOCUMENT_CACHE_TTL_MS, (loadSignal) => inner({ ...shared, signal: loadSignal }), signal, maxAgeMs);
       };
     }
   };
