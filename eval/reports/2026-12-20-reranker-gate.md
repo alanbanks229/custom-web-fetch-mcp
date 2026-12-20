@@ -195,3 +195,18 @@ Measurement definitions (fixed before the run):
 
 - **Documentation and `.env.example` wording.** Under this outcome they should describe neural as opt-in and experimental, not "recommended once provisioned". The design docs are outside this worktree, and `.env.example` was not opened, because this task's rules forbid reading `.env` files. Left to the owner or orchestrator.
 - **`PROGRESS.md`** records gate G5 outside this worktree.
+
+## Final G5 decision (2026-12-20, owner-approved)
+
+**G5 fails.** Two criteria fail under the strict, pre-registered readings, and neither is weakened here:
+
+| Criterion | Threshold | Measured | Result |
+| --- | --- | --- | --- |
+| Event loop: p99 stall attributable to reranking (cold, warm and concurrency windows pooled) | ≤ 50 ms | 68.2 ms | **fail** |
+| Quality: tasks where D loses an answer-bearing passage that C had, per passage | ≤ 1 at each budget | 0 / **3** / 1 at 800 / 2,500 / 6,000 | **fail** |
+
+All other criteria pass (net wins 7, ΔMRR +0.131, warm rerank p95 405 ms, added RSS 145.3 MB).
+
+- **Re-run.** `npm run eval:score -- --snapshot 2026-12-19 --set core` was re-run on 2026-12-20 on the frozen snapshot with the same model. `eval/reports/2026-12-19-core.md` was reproduced byte-for-byte (no diff), so the quality numbers above stand. The neural code has not changed since `9eb0b34`, so `eval:perf` was not re-measured; the event-loop figure stands as measured.
+- **Owner decision.** The `worker_threads` follow-up is **declined**. A worker could remove the event-loop stall but could not change the ranking, so the per-passage criterion would still fail.
+- **What follows.** Lexical ranking is the production default. Neural stays opt-in (`WEB_SEARCH_RERANKER=neural` plus `npm run search:provision-model`) and is labelled **experimental, not recommended**. Nothing is removed. Opting in means accepting a one-time stall of 50–130 ms in the first neural search of each server process.
