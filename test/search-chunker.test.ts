@@ -455,6 +455,23 @@ test('chunker: a long CJK line split at "。" (no space after it) stays verbatim
   assert.equal(chunks[1].detached, true);
 });
 
+test('chunker: a CJK sentence end followed by any Unicode space is not glued (the space stays in the merged text)', () => {
+  // The short tail is merged into the previous piece. Whatever whitespace follows "。" on the
+  // page, including spaces `trim` removes but a narrower whitespace test would miss (U+2003,
+  // U+2009, U+202F, U+FEFF), the merge must keep a separator, or the chunk drops page text.
+  const separators = ['', ' ', ' ', '　', ' ', ' ', ' ', '﻿'];
+  for (const sep of separators) {
+    const line = `${'漢'.repeat(400)}。${'本'.repeat(897)}。${sep}字字字。`;
+    const { chunks } = chunkDocument(line, 0);
+    const name = sep ? `separator U+${(sep.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}` : 'no separator';
+    assert.equal(chunks.length, 2, name);
+    assertVerbatim(line, chunks, name);
+    assertSizes(chunks);
+    const end = sep ? '本。\n\n字字字。' : '本本本。字字字。';
+    assert.ok(chunks[1].text.endsWith(end), `${name}: ${JSON.stringify(chunks[1].text.slice(-8))}`);
+  }
+});
+
 /** Small deterministic PRNG (mulberry32), so the generated documents are the same on every run. */
 function prng(seed: number): () => number {
   let a = seed >>> 0;

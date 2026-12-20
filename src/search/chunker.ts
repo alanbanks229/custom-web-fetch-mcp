@@ -205,8 +205,15 @@ function isListItem(line: string): boolean {
   return LIST_ITEM.test(line.trimStart());
 }
 
+/**
+ * JavaScript whitespace: the set `String.prototype.trim` removes and `/\s/u` matches, which is
+ * also what the citation check's normaliser collapses. Using one set everywhere keeps the cut
+ * points, the trimming in `emit` and the `glued` test in step (see `slice`).
+ */
+const WHITESPACE = /\s/u;
+
 function isWhitespace(char: string | undefined): boolean {
-  return char === ' ' || char === '\t' || char === '\n' || char === '\r' || char === '\f' || char === '\v' || char === ' ' || char === '　';
+  return char !== undefined && WHITESPACE.test(char);
 }
 
 function isSeparatorRow(line: string): boolean {
@@ -510,8 +517,12 @@ function packRanges(
   flushGroup();
 }
 
+/**
+ * A piece is glued only when no whitespace lies on either side of the cut: a piece that starts
+ * with whitespace is trimmed by `emit`, so it must be joined back with a separator, not with nothing.
+ */
 function slice(text: string, from: number, to: number): Slice {
-  return { text: text.slice(from, to), glued: from > 0 && !isWhitespace(text[from - 1]) };
+  return { text: text.slice(from, to), glued: from > 0 && !isWhitespace(text[from - 1]) && !isWhitespace(text[from]) };
 }
 
 function wordRanges(text: string, from: number, to: number): [number, number][] {
