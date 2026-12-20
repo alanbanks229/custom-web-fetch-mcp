@@ -358,10 +358,12 @@ test('cap math: daily fraction 0.043 gives a per-client cap of exactly 48 reserv
   assert.equal(earlier.requestsByClientCap, 24);
   assert.equal(earlier.requests, 24);
 
+  const isolated = tempDirs(); // keep the real eval/private (the completed run) out of this check
   assert.throws(
-    () => prepareHybrid(['--check'], exaEnv(), { now: () => NOW, dailyFraction: 0.0215 }),
+    () => prepareHybrid(['--check'], exaEnv(), { now: () => NOW, dailyFraction: 0.0215, privateDir: isolated.privateDir, snapshotsDir: isolated.snapshotsDir }),
     (error: Error) => error instanceof RefusalError && /per-client daily cap/.test(error.message) && /holds only 24/.test(error.message) && !error.message.includes(EXA_KEY)
   );
+  isolated.cleanup();
   assert.equal(exaCapacity(9_000_000, 0.043).requests, 48, 'a fraction whose per-client half holds 48');
 });
 
@@ -410,7 +412,9 @@ test('Brave and Tavily are never constructed, even with their keys and flags set
   const dirs = tempDirs();
   try {
     const env = exaEnv({ WEB_SEARCH_BRAVE_ENABLED: 'true', BRAVE_SEARCH_API_KEY: BRAVE_KEY, WEB_SEARCH_TAVILY_ENABLED: 'true', TAVILY_API_KEY: TAVILY_KEY });
-    const plan = prepareHybrid(['--check'], env, { now: () => NOW, dailyFraction: 0.05 }) as HybridPlan;
+    // Temporary output dirs: the real eval/private holds the one completed run, which the
+    // one-run-in-all guard (correctly) refuses to repeat.
+    const plan = prepareHybrid(['--check'], env, { now: () => NOW, dailyFraction: 0.05, privateDir: dirs.privateDir, snapshotsDir: dirs.snapshotsDir }) as HybridPlan;
     assert.equal(plan.search.metered.brave.enabled, false, 'the Brave key never reaches the config loader');
     assert.equal(plan.search.metered.tavily.enabled, false);
     assert.equal(plan.search.metered.exa.enabled, true);
