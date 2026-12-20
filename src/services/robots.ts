@@ -1,3 +1,5 @@
+import net from 'node:net';
+
 import { createGuardedFetch } from '../utils/guarded-fetch.js';
 import {
   ROBOTS_MAX_BYTES,
@@ -209,7 +211,11 @@ export function createRobotsPolicy(options: RobotsPolicyOptions): RobotsGate {
         if (redirects >= ROBOTS_MAX_REDIRECTS) return { kind: 'allow_all' };
         const location = response.headers.get('location');
         if (!location) return unreachable(`HTTP ${response.status} without a Location header`);
-        current = toRedirectUrl(location, current);
+        const next = toRedirectUrl(location, current);
+        // A redirect may only stay on this host and port, or go to a URL a search result could name
+        // (M7-T6 review): never to an IP literal, a non-default port, credentials or an internal name.
+        if (!acceptableRobotsHop(next, current)) return unreachable('redirect to a host this server does not follow');
+        current = next;
         continue;
       }
 
@@ -327,4 +333,23 @@ async function readCapped(response: Response, maxBytes: number): Promise<string>
   if (!truncated) return text;
   const lastBreak = Math.max(text.lastIndexOf('\n'), text.lastIndexOf('\r'));
   return lastBreak >= 0 ? text.slice(0, lastBreak) : '';
+}
+
+const ROBOTS_INTERNAL_SUFFIXES = ['.local', '.internal', '.localhost', '.lan', '.home.arpa'];
+const DEFAULT_PORTS: Readonly<Record<string, string>> = { 'http:': '80', 'https:': '443' };
+
+/**
+ * robots.txt redirect hops: the same host and port as the previous URL (scheme may change), or a
+ * public-looking URL: http(s), dotted hostname, no IP literal, default port, no credentials, no
+ * internal suffix. The address guard applies in every case as well.
+ */
+export function acceptableRobotsHop(next: URL, previous: URL): boolean {
+  if (next.protocol !== 'http:' && next.protocol !== 'https:') return false;
+  if (next.username || next.password) return false;
+  const port = (url: URL) => url.port || DEFAULT_PORTS[url.protocol];
+  if (next.hostname === previous.hostname && port(next) === port(previous)) return true;
+  const host = next.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (next.port && next.port !== DEFAULT_PORTS[next.protocol]) return false;
+  if (net.isIP(host) || !host.includes('.') || host.endsWith('.')) return false;
+  return !ROBOTS_INTERNAL_SUFFIXES.some((suffix) => host.endsWith(suffix));
 }
