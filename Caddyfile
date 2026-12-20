@@ -5,6 +5,9 @@
 	# key, to any local process. Restart Caddy to change config instead.
 	admin off
 
+	# On stop, wait at most 5 s for open (streaming) connections, then exit.
+	grace_period 5s
+
 	# Error entries (e.g. a 502 when Context7 is unreachable) go to the default
 	# logger and include request headers: keep the client's API key out of them.
 	log default {

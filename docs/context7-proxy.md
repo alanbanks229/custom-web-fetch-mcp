@@ -41,10 +41,11 @@ MCP client (sends X-API-Key: <API_KEY>)
 2. Start the proxy:
 
    ```bash
-   npm run context7
+   make start-context7     # in the background, logging to ~/Library/Logs/web-fetch-mcp/context7.log
+   npm run context7        # or in the foreground
    ```
 
-   `scripts/context7.sh` loads `.env` and refuses to start if `API_KEY` is missing, shorter than 16 characters (letters, digits, `-`, `_`), the `.env.example` placeholder, or if `CONTEXT7_API_KEY` is missing. Caddy logs `server running` when ready. The `HTTP/2 skipped` and `HTTP/3 skipped` warnings are expected for a plain-HTTP listener.
+   `make start` also starts it together with the other services. `scripts/context7.sh` reads `API_KEY` and `CONTEXT7_API_KEY` from `.env` (as data; the file is never executed) and refuses to start if `API_KEY` is missing, shorter than 16 characters (letters, digits, `-`, `_`), the `.env.example` placeholder, or if `CONTEXT7_API_KEY` is missing. Caddy logs `server running` when ready. The `HTTP/2 skipped` and `HTTP/3 skipped` warnings are expected for a plain-HTTP listener.
 
 3. Point an MCP client at the proxy, sending the API key:
 
@@ -61,4 +62,4 @@ MCP client (sends X-API-Key: <API_KEY>)
 - The proxy listens on all interfaces, so other machines on the same network can reach it; the `X-API-Key` check is what keeps them out. The key is never forwarded to Context7 and is removed from Caddy's access log.
 - Caddy's admin API is turned off (`admin off`): it would otherwise serve the running config, including the injected Context7 key, to any local process. To change the config, stop and restart the proxy.
 - `3002` was chosen to avoid colliding with the `web-fetch-mcp` server on `3001`.
-- To stop the proxy, press `Ctrl+C` in the terminal running `npm run context7`, or `pkill -f "caddy run --config ./Caddyfile"`.
+- To stop the proxy, run `make stop-context7` (or `make stop` for everything), or press `Ctrl+C` in the terminal running `npm run context7`. `make` stops only the Caddy started from this checkout.

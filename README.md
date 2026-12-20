@@ -21,8 +21,30 @@
 
 - Node.js `24.x` or later
 - npm `11.x` or later
+- Optional: Docker Desktop (for `web_search`'s SearXNG) and `caddy` (for the Context7 proxy)
 
-## Quickstart
+## Everyday use
+
+Run everything from the repository root with `make`:
+
+```bash
+make start     # SearXNG (if WEB_SEARCH_ENABLED=true), the MCP server on PORT, the Context7 proxy on 3002
+make stop      # stops all three gracefully
+```
+
+| Command | What it does |
+| --- | --- |
+| `make` / `make help` | Command list |
+| `make start` / `make stop` / `make restart` | Start, stop or restart all services. Safe to repeat: running services are left as they are |
+| `make status` | Services, MCP tools, search providers and remaining allowances |
+| `make usage` | Paid-provider spend and free-engine quotas |
+| `make logs` | Follow the server and Context7 logs (`~/Library/Logs/web-fetch-mcp/`) |
+| `make start-mcp`, `make stop-context7`, … | One service at a time (`searxng`, `mcp`, `context7`) |
+| `make check-engines` | Sends one test search to every SearXNG engine. **Uses free-engine quota** (never paid credits); asks first |
+
+`status` and `usage` are free: they never search or use credits. `make start` doesn't install or build; after pulling new code, run `npm ci --omit=optional && npm run build` once, then `make restart`. `make stop` only stops processes that this checkout started (same command and directory); anything else on those ports is reported and left alone. Configuration stays in `.env`. Context7 is skipped when `CONTEXT7_API_KEY` is not set. The underlying `npm` scripts below still work.
+
+## Development quickstart
 
 Install dependencies and copy the sample environment file:
 
@@ -130,11 +152,15 @@ Runtime configuration lives in `.env`. The supported variables are documented in
 
 ## Scripts
 
+For running the services, use `make` (see [Everyday use](#everyday-use)). The underlying npm scripts:
+
 ```bash
 npm run dev
 npm run build
-npm start
+npm start            # MCP server in the foreground
+npm run context7     # Context7 proxy in the foreground
 npm test
+npm run search:up    # SearXNG; see docs/web_search.md for the other search:* scripts
 ```
 
 ## Docs

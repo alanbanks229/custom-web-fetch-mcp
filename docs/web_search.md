@@ -88,8 +88,12 @@ Allowances per rolling 31 days default to 90 % of each free tier (`WEB_SEARCH_BR
 ### Start, stop, restart
 
 ```bash
-npm run build && npm start     # or: npm run dev
+make start      # SearXNG (when WEB_SEARCH_ENABLED=true), then the server, then Context7
+make stop       # reverse order, gracefully
+make restart
 ```
+
+`make` uses the npm scripts underneath (`npm run search:up`, `npm start`, `npm run context7`), which still work on their own. It never installs or builds: after updating the code run `npm ci --omit=optional && npm run build`, then `make restart`.
 
 `SIGINT`/`SIGTERM` stop new connections, stop the Tavily timer, close idle connections and exit; open connections are closed after 10 s. A second signal exits at once. SearXNG keeps running independently (`npm run search:down` stops it).
 
@@ -97,7 +101,8 @@ npm run build && npm start     # or: npm run dev
 
 - `GET /health/search` (needs `X-API-Key` when one is configured): overall state, SearXNG state and version, metered providers' usability and budgets, Tavily reconciliation status (`lastSuccessAt`, `nextRunAt`, `lastOutcome`), cache sizes and hit counts, and counters (`searches`, `searchesPartial`, `searchesFailed`, `rateLimited`, `pagesFetched`, `documentCacheHits`, `meteredDispatched`, `meteredEscalations`, …) with latency summaries. It makes no external request. Counters reset on restart.
 - One `Search completed` log line per search: request id, mode, status, intent, provider, cache hit, page and passage counts, stage timings. Query text is logged only with `WEB_SEARCH_LOG_QUERIES=true`; keys are never logged.
-- `npm run search:usage` (ledger summary), `npm run search:engine-usage` (free-engine quotas), `npm run search:status`.
+- `make status` shows the services, tools, provider readiness and remaining allowances; `make usage` shows the ledger (`npm run search:usage`) and free-engine quotas (`npm run search:engine-usage`). Neither searches nor uses credits.
+- `make check-engines` (`npm run search:engines`) sends one real search to each engine and counts against their quotas; use it for engine troubleshooting only.
 
 ### Configuration reference
 
