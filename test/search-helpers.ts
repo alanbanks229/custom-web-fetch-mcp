@@ -151,11 +151,14 @@ export type FixtureBehaviour =
   | { readonly kind: 'slow'; readonly delayMs: number }
   | { readonly kind: 'hang' }
   | { readonly kind: 'redirect'; readonly location: string; readonly delayMs?: number }
-  | { readonly kind: 'huge'; readonly bytes: number; readonly delayMs?: number };
+  | { readonly kind: 'huge'; readonly bytes: number; readonly delayMs?: number }
+  /** Any status, headers and body; with `dripMs`, the body is sent one byte every `dripMs` (security tests). */
+  | { readonly kind: 'raw'; readonly status?: number; readonly headers?: Record<string, string>; readonly body: Buffer | string; readonly dripMs?: number };
 
 export interface FixtureHit {
   readonly host: string;
   readonly path: string;
+  readonly headers?: IncomingMessage['headers'];
   readonly start: number;
   end?: number;
   aborted: boolean;
@@ -213,7 +216,7 @@ export async function startFixtureSite(): Promise<FixtureSite> {
       res.writeHead(404, { 'Content-Type': 'text/plain' }).end('not found');
       return;
     }
-    const hit: FixtureHit = { host, path, start: Date.now(), aborted: false };
+    const hit: FixtureHit = { host, path, headers: req.headers, start: Date.now(), aborted: false };
     hits.push(hit);
     active.set(host, (active.get(host) ?? 0) + 1);
     peak.set(host, Math.max(peak.get(host) ?? 0, active.get(host) ?? 0));
@@ -247,6 +250,24 @@ export async function startFixtureSite(): Promise<FixtureSite> {
           const paragraph = `<p>${'Large page content for the byte rule. '.repeat(20)}</p>`;
           html(`<html><body><main>${paragraph.repeat(Math.ceil(behaviour.bytes / paragraph.length))}</main></body></html>`);
         });
+      case 'raw': {
+        const body = Buffer.isBuffer(behaviour.body) ? behaviour.body : Buffer.from(behaviour.body);
+        res.writeHead(behaviour.status ?? 200, { 'Content-Type': 'text/html; charset=utf-8', ...behaviour.headers });
+        if (!behaviour.dripMs) {
+          res.end(body);
+          return;
+        }
+        let i = 0;
+        const drip = () => {
+          if (res.destroyed) return;
+          if (i >= body.length) return void res.end();
+          res.write(body.subarray(i, i + 1));
+          i += 1;
+          later(behaviour.dripMs, drip);
+        };
+        drip();
+        return;
+      }
       case 'hang':
         return; // never answers; the client must give up
       default:
