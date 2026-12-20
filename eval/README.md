@@ -10,6 +10,8 @@ npm run eval:snapshot -- --check                    # all refusal checks, contac
 npm run eval:snapshot                               # all 48 tasks; or --split dev | --only SD-1,AU-2
 npm run eval:score -- --snapshot 2026-12-20         # default: latest snapshot, budgets 800,2500,6000, split all, set all
 npm run eval:score -- --set supplementary --split heldout
+npm run eval:score -- --no-neural                   # leave out variant D (no model needed)
+npm run eval:perf                                   # M5-T3 latency/memory/event-loop benchmark (pages fetched live)
 npm run eval:hybrid -- --check                      # G4-H capped hybrid run: refusal checks and plan only
 npm run eval:typecheck                              # type-checks eval/ (it is outside the build)
 ```
@@ -33,8 +35,9 @@ npm run eval:typecheck                              # type-checks eval/ (it is o
 | C | Lexical ranking + redundancy-aware evidence selection (the default pipeline) |
 | C0 | C with `NAV_PENALTY` off (navigation-penalty decision) |
 | E | C with plain top-N selection (no redundancy-aware selection) |
+| D | C plus the real neural reranker (M5-T3): every shortlist pair scored (60 s stage deadline instead of the production 1.5 s, so the result does not depend on machine load) |
 
-D (neural reranking) is added in M5-T3. All variants use the same pages and the same budgets.
+All variants use the same pages and the same budgets. D is scored when the model and the optional packages load (`eval:score` probes it first); otherwise the report says why D is missing. `--no-neural` leaves it out. With D the core report adds "Variant D vs C (M5-T3 quality)": wins, losses and ties in first answer-bearing rank, MRR, answers lost and gained per budget and split, the M5-T3 quality criterion, a per-task table and a per-category-group table (Technical = code-heavy); the supplementary report adds facet coverage of D against C. `--snapshots-dir DIR` reads snapshots from another directory (read only).
 
 D needs the reranker model, provisioned explicitly with `npm run search:provision-model` (`-- --check` verifies without network). It downloads only the files pinned in `config/reranker-model.json` (repository, revision, size and SHA-256 per file) into `models/reranker/` (git-ignored). The manifest names the Apple Silicon file `onnx/model_qint8_arm64.onnx`. Another CPU architecture needs a different model file from the same repository and revision, and its own manifest entry with its measured size and hash; do not reuse the arm64 entry. (At this revision the `qint8_avx512` and `qint8_avx512_vnni` files happen to be byte-identical to the arm64 one, while `quint8_avx2` differs.)
 
@@ -53,6 +56,15 @@ The runtime packages are `optionalDependencies` (`onnxruntime-node`, `@huggingfa
 - **Rubric** (tasks with `facets`, both sets; `eval/rubric.ts`): facet coverage (facets whose pattern matches a presented passage ÷ facets; A: titles and snippets), sides present (0–2), distinct registrable domains (eTLD+1 by a small documented suffix table) and source types among evidence sources (a host under the task's `primaryDomains` is primary; news.ycombinator.com, reddit.com, stackoverflow.com, *.stackexchange.com and lobste.rs are community; dev.to and medium.com are blog; anything else is other), freshness (dated evidence sources inside `windowDays`), primary-source share, tokens per covered facet (none covered: not averaged, counted).
 - **Citation accuracy** (every variant but A): each evidence passage must occur verbatim, whitespace normalised, in the converted page it cites (provider excerpts: the excerpt text; snippets: the snippet). Violations are listed by task, budget, variant and evidence id; `blocks_in_order` means every block is on the page in order but not contiguously (e.g. two passages merged across a heading).
 - **Token budget**: every packed result's stated estimate and its re-measure must be within the budget.
+
+## Performance (`eval:perf`, M5-T3)
+
+`npm run eval:perf -- [--snapshot NAME] [--snapshots-dir DIR] [--pause-ms 1000]` measures web_search with `WEB_SEARCH_RERANKER=lexical` and `neural` (07 — Performance targets). It never contacts SearXNG or any engine: the production service bundle (`createSearchServices`) is built with a provider that replays each task's recorded responses after their recorded latency. Pages are fetched live through the production guarded document service (SSRF guard, robots.txt, User-Agent, per-host limits), so run it only when that traffic is acceptable (about 140 searches of up to 5–8 pages, 1 s apart).
+
+- Queries: the 30 core held-out tasks without NA-2 and NA-3 (the G4-H set), production defaults (no `maxPages` override).
+- Runs per reranker: **cold** (one new process per query: empty caches, model not loaded), **warm** (one process; model loaded first; a fresh service bundle per query, so robots.txt cache and limits are cleared, the model session is shared), **concurrency** (one bundle, the first 7 queries started together).
+- Per search: the server's own stage timings ("Search completed": provider, fetch, convert, retrieval, chunk, lexical, rerank, pack, total) plus queue (call → first provider request); `monitorEventLoopDelay` (10 ms resolution, reported as stall = sample − 10 ms) over the search and over every rerank window (a fresh histogram per window; windows pooled by sample count); RSS sampled every 100 ms (peak) and before/after; CPU time.
+- Writes `eval/reports/<UTC date>-perf.md` (numbers and task ids) and the raw records to `eval/private/<UTC date>-perf.json` (git-ignored). The summary table checks the M5-T3 thresholds: warm rerank p95 ≤ 700 ms, added peak RSS (neural − lexical, the largest of warm, concurrency and cold) ≤ 250 MB, p99 stall during reranking (warm) ≤ 50 ms.
 
 ## Dev and held-out
 
