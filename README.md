@@ -4,7 +4,8 @@
 
 ## What It Does
 
-- Exposes three MCP tools:
+- Exposes three MCP tools, plus an optional fourth:
+  - `web_search` (optional, off by default): search the public web through a local SearXNG and, optionally, credit-metered providers kept within their free allowances; returns cited evidence passages from the pages it read. See [docs/web_search.md](docs/web_search.md)
   - `web_fetch`: fetch a page and return cleaned markdown inline
   - `web_download`: stream a file of any size or type into this server's cache, and return a `downloadUrl` plus a ready-to-run `curl` command the calling agent uses to save the file on its own machine
   - `web_resource_read`: read a cached file back inline (JSON Pointer, text chunks, or base64 byte ranges)
@@ -82,6 +83,12 @@ curl -sS -X POST http://localhost:3000/mcp \
 
 ## Tool Contract
 
+`web_search` (when enabled)
+
+- Input: `query`, plus optional `mode`, `category`, `freshness`, `includeDomains`, `excludeDomains`, `alternateQueries`, `tokenBudget`, …
+- Output: `sources` (S1, S2, …), verbatim `evidence` passages to cite as [S1], `status`, `diagnostics` and `budget`; all text is marked untrusted web content
+- Full contract, provider routing and operations: [docs/web_search.md](docs/web_search.md)
+
 `web_fetch`
 
 - Input:
@@ -132,6 +139,7 @@ npm test
 
 ## Docs
 
+- [docs/web_search.md](docs/web_search.md): the optional `web_search` tool: setup, providers, monitoring, upgrades and rollback
 - [docs/remote-access.md](docs/remote-access.md): run the server on one machine and connect Claude Code, Codex, or a VM from another
 - [docs/web_download.md](docs/web_download.md): get large files (e.g. model weights) onto an offline machine with `web_download`
 - [docs/architecture.md](docs/architecture.md): request flow, content handling, and security model

@@ -8,6 +8,7 @@ How `web-fetch-mcp` works inside: request flow, content handling, and the securi
 - `GET /health`: health check
 - `POST /mcp`: MCP endpoint. Each request gets a fresh MCP transport and server instance.
 - `GET /downloads/:resourceId`: plain HTTP file download for `web_download` results (not MCP)
+- `GET /health/search`: search state, budgets, caches and counters (only when `web_search` is enabled; needs `X-API-Key` when one is set)
 
 Downloaded files live on disk in a content-addressed resource store (`RESOURCE_STORE_DIR`) shared across requests. Downloads still in progress are tracked in memory, so they survive between tool calls but not a server restart.
 
@@ -84,8 +85,13 @@ Server:
 - in-memory rate limiting per client IP (the TCP peer address; `X-Forwarded-For` is ignored), with separate buckets for `POST /mcp` and `GET /downloads`
 - optional host-header allowlist (`ALLOWED_HOSTS`)
 
+## `web_search` (optional)
+
+Enabled with `WEB_SEARCH_ENABLED=true`; listed only while a search backend is usable. One search runs: query normalisation and the outbound privacy guard → intent classification → provider routing (local SearXNG, optional Brave/Exa/Tavily through a usage ledger that reserves budget before every metered request) → candidate fusion and the candidate URL policy → page reading through the shared, SSRF-guarded document service (robots.txt, the candidate URL policy on every redirect hop, per-host limits, a 10-minute page cache) → document dedupe → chunking, BM25 and evidence selection → packing to a token budget. Details, routing and operations: [web_search.md](web_search.md).
+
 ## Operational Notes
 
 - Rate limiting is local to each server instance and isn't shared across replicas.
+- `web_search` caches and counters are per process; the metered-provider usage ledger and the SearXNG engine-quota store are SQLite files under `~/.local/state/web-fetch-mcp/`, shared by every process on the machine.
 - `web_fetch` is stateless and scales horizontally. `web_download` jobs and the resource store are local to one instance, so replicas would need sticky routing or a shared store.
 - The resource store is swept for expired entries at startup and after each download. Orphaned partial files from a crash are removed once they're older than `RESOURCE_TTL_MS`.

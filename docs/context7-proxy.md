@@ -8,6 +8,8 @@ This project includes a local Caddy reverse proxy that makes the hosted Context7
 |------|------|--------------|
 | `3001` | `web-fetch-mcp` server (this project) | `npm run dev` or `npm start` |
 | `3002` | Caddy proxy → `mcp.context7.com` | `npm run context7` |
+| `3003` | SearXNG for `web_search` (loopback only; optional) | `npm run search:up` |
+| `3004` | Temporary SearXNG canary during `npm run search:update` (loopback only) | started and removed by the update command |
 
 ## Request flow
 

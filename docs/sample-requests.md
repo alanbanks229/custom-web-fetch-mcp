@@ -282,3 +282,41 @@ The success payload shape is:
   }
 }
 ```
+
+## 12. web_search (when enabled)
+
+Discovery (links and snippets, no pages read):
+
+```bash
+curl -sS -X POST "$MCP_URL" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: $API_KEY" \
+  -d '{
+    "jsonrpc": "2.0",
+    "method": "tools/call",
+    "params": { "name": "web_search", "arguments": { "query": "node fs.readFile default encoding", "mode": "discovery" } },
+    "id": 20
+  }' | jq '.result.structuredContent | {status, applied, sources: [.sources[] | {id, url}]}'
+```
+
+Balanced search with cited evidence, restricted to official documentation:
+
+```bash
+curl -sS -X POST "$MCP_URL" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: $API_KEY" \
+  -d '{
+    "jsonrpc": "2.0",
+    "method": "tools/call",
+    "params": { "name": "web_search", "arguments": { "query": "fs.readFile encoding option", "category": "it", "includeDomains": ["nodejs.org"] } },
+    "id": 21
+  }' | jq '.result.structuredContent | {status, evidence: [.evidence[] | {source, text}], notes: .diagnostics.notes}'
+```
+
+Search health and counters:
+
+```bash
+curl -sS -H "X-API-Key: $API_KEY" "${HEALTH_URL}/search" | jq '{state, counters, caches}'
+```

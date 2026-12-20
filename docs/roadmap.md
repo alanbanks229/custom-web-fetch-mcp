@@ -96,6 +96,8 @@ Possible future input:
 }
 ```
 
+> **Status (web_search release):** items 7 and 9 are partly done for `web_search` (in-memory search caches, per-search request ids and stage timings, counters on `/health/search`); `web_fetch` itself is unchanged.
+
 ## 7. Add Response Caching
 
 Possible direction:
