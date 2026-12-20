@@ -149,7 +149,8 @@ export function rankCandidates(
       const url = normaliseUrl(parsed);
       const key = dedupeKey(url);
       const positions = candidate.positions.filter((p) => Number.isInteger(p) && p > 0);
-      const contribution = weight * positions.reduce((sum, p) => sum + 1 / (RRF_K + p), 0);
+      const providerWeight = typeof candidate.rankWeight === 'number' && candidate.rankWeight > 0 && candidate.rankWeight <= 1 ? candidate.rankWeight : 1;
+      const contribution = weight * providerWeight * positions.reduce((sum, p) => sum + 1 / (RRF_K + p), 0);
       const best = positions.length ? Math.min(...positions) : Number.MAX_SAFE_INTEGER;
       const existing = byKey.get(key);
 

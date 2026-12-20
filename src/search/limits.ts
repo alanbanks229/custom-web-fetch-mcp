@@ -292,6 +292,8 @@ export const SEARXNG_WINDOW_MS = 60 * 60 * 1000;
 /** Identical-query cache: in memory only, never written to disk. */
 export const SEARXNG_CACHE_TTL_MS = 10 * 60 * 1000;
 export const SEARXNG_CACHE_MAX_ENTRIES = 256;
+/** Identical-query cache TTL for `freshness` searches and category news (05 — Freshness). */
+export const SEARXNG_FRESH_CACHE_TTL_MS = 60_000;
 
 export class PacingRefusedError extends Error {
   constructor(
@@ -368,7 +370,7 @@ export const SEARXNG_PACER = new Pacer({
 
 /** Small TTL + LRU map, in memory only. */
 export class TtlCache<V> {
-  private readonly entries = new Map<string, { at: number; value: V }>();
+  private readonly entries = new Map<string, { at: number; value: V; ttlMs: number }>();
   private readonly now: () => number;
 
   constructor(
@@ -383,7 +385,7 @@ export class TtlCache<V> {
     const entry = this.entries.get(key);
     if (!entry) return undefined;
     const ageMs = this.now() - entry.at;
-    if (ageMs >= this.ttlMs || ageMs < 0) {
+    if (ageMs >= entry.ttlMs || ageMs < 0) {
       this.entries.delete(key);
       return undefined;
     }
@@ -393,9 +395,10 @@ export class TtlCache<V> {
     return { value: entry.value, ageMs };
   }
 
-  set(key: string, value: V): void {
+  /** `ttlMs` may only shorten the cache's TTL for this entry. */
+  set(key: string, value: V, ttlMs?: number): void {
     this.entries.delete(key);
-    this.entries.set(key, { at: this.now(), value });
+    this.entries.set(key, { at: this.now(), value, ttlMs: ttlMs === undefined ? this.ttlMs : Math.min(ttlMs, this.ttlMs) });
     while (this.entries.size > this.maxEntries) {
       const oldest = this.entries.keys().next().value as string;
       this.entries.delete(oldest);

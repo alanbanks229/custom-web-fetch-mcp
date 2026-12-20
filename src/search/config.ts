@@ -58,6 +58,13 @@ export interface EnabledSearchConfig {
   readonly rateLimitMax: number;
   readonly logQueries: boolean;
   readonly generalProviders: readonly GeneralProviderName[];
+  /**
+   * `auto` (default, or WEB_SEARCH_GENERAL_PROVIDERS=auto): the `general` order follows the query's
+   * intent (router.ts). `explicit`: WEB_SEARCH_GENERAL_PROVIDERS lists the order, always used as given.
+   */
+  readonly generalRouting: 'auto' | 'explicit';
+  /** it/science: one metered request when SearXNG's results look weak (WEB_SEARCH_SPECIALISED_ESCALATION, default true). */
+  readonly specialisedEscalation: boolean;
   readonly meteredDailyFraction: number;
   readonly metered: Readonly<Record<MeteredProviderName, MeteredProviderConfig>>;
   /** Optional, `usage:read` only. Used by `search:usage --reconcile`, never by the server. */
@@ -108,6 +115,8 @@ export function loadSearchConfig(env: NodeJS.ProcessEnv): SearchConfig {
       rateLimitMax: parseInteger(env.WEB_SEARCH_RATE_LIMIT_MAX, 20, 1, 1_000, 'WEB_SEARCH_RATE_LIMIT_MAX'),
       logQueries: parseBoolean(env.WEB_SEARCH_LOG_QUERIES, false, 'WEB_SEARCH_LOG_QUERIES'),
       generalProviders: parseGeneralProviders(env.WEB_SEARCH_GENERAL_PROVIDERS),
+      generalRouting: generalRouting(env.WEB_SEARCH_GENERAL_PROVIDERS),
+      specialisedEscalation: parseBoolean(env.WEB_SEARCH_SPECIALISED_ESCALATION, true, 'WEB_SEARCH_SPECIALISED_ESCALATION'),
       meteredDailyFraction: parseFraction(env.WEB_SEARCH_METERED_DAILY_FRACTION, 0.1, 'WEB_SEARCH_METERED_DAILY_FRACTION'),
       metered,
       ...(braveAdminApiKey ? { braveAdminApiKey } : {}),
@@ -235,9 +244,14 @@ export function parseUsdToMicros(value: string): number | undefined {
   return whole * 1_000_000 + fraction;
 }
 
+function generalRouting(raw: string | undefined): 'auto' | 'explicit' {
+  const value = raw?.trim().toLowerCase();
+  return !value || value === 'auto' ? 'auto' : 'explicit';
+}
+
 function parseGeneralProviders(raw: string | undefined): readonly GeneralProviderName[] {
   const value = raw?.trim();
-  if (!value) {
+  if (!value || value.toLowerCase() === 'auto') {
     return DEFAULT_GENERAL_PROVIDERS;
   }
 

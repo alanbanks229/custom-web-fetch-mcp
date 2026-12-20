@@ -1,6 +1,8 @@
 import { rankCandidates, type CandidatePolicy } from './candidates.js';
 import type { GeneralProviderName, MeteredProviderName } from './config.js';
 import type { ProviderDiagnosticsOutput } from './contract.js';
+import { assessEvidenceQuality, type ProviderKind } from './evidence-quality.js';
+import { classifyIntent, type IntentResult } from './intent.js';
 import { MeteredProviderError, PROVIDER_TIMEOUT_MS, type Meter } from './meter.js';
 import { NOTES } from './notes.js';
 import type { Readiness } from './readiness.js';
@@ -8,25 +10,42 @@ import type { SearchCandidate, SearchCategory, SearchProvider } from './types.js
 import { SearchToolError, unavailableError, type Availability, type ProviderRun, type SearchExecutor } from './web-search.js';
 
 /**
- * Deterministic, sequential provider routing (docs/web-search/10-metered-providers.md#routing).
+ * Deterministic, sequential provider routing (docs/web-search/10-metered-providers.md#routing, with
+ * the M6 routing amendment, owner-approved 2026-12-20).
  *
- * - Category chains: it/science → SearXNG, and metered providers only when SearXNG is unusable;
- *   general → WEB_SEARCH_GENERAL_PROVIDERS; news → Brave, Tavily, Exa, SearXNG.
- * - Never fan out: stop at the first sufficient result.
+ * - Category chains: it/science → SearXNG, then (escalation) one metered request when SearXNG's
+ *   evidence looks weak or SearXNG is unusable; news → Brave, Tavily, Exa, SearXNG; general → the
+ *   query intent's order (`auto`), or WEB_SEARCH_GENERAL_PROVIDERS as given (`explicit`).
+ * - Never fan out: stop at the first provider whose own results are sufficient by the
+ *   evidence-quality heuristic (relevance, authority, coverage, diversity), not by count alone.
+ * - No indiscriminate fusion: the sufficient provider's results lead; results of earlier, insufficient
+ *   providers follow as a down-weighted tail, and only for URLs the leading provider did not return.
  * - At most MAX_METERED_ATTEMPTS_PER_CALL dispatched metered requests per tool call; skipping a
- *   provider that is blocked, unverified, disabled or out of budget costs nothing.
- * - Sufficiency is a count (≥ 3 candidates after URL policy and filters; ≥ 1 with includeDomains),
- *   never lexical overlap: semantic engines return relevant results with little word overlap.
+ *   provider that is blocked, unverified, disabled or out of budget costs nothing. An it/science
+ *   escalation dispatches at most one.
  * - A metered provider is tried only if the remaining deadline covers its timeout plus 0.5 s.
  * - Alternates are never sent as separate metered requests.
  */
 
 export const MAX_METERED_ATTEMPTS_PER_CALL = 2;
+/** it/science escalation: metered requests at most (SearXNG weak or unusable). */
+export const MAX_ESCALATION_ATTEMPTS = 1;
 export const MIN_SUFFICIENT = 3;
 export const MIN_SUFFICIENT_WITH_INCLUDE = 1;
 export const DEADLINE_MARGIN_MS = 500;
+/** RRF weight of the tail (results of providers that were not sufficient on their own). */
+export const TAIL_WEIGHT = 0.5;
 
-export function chainFor(category: SearchCategory, generalOrder: readonly GeneralProviderName[]): GeneralProviderName[] {
+/** `general` orders under `auto` routing. Exa first: measured source recall 86% vs SearXNG 30% (G4-H). */
+export const AUTO_GENERAL_ORDER: readonly GeneralProviderName[] = ['exa', 'brave', 'tavily', 'searxng'];
+/** Time-sensitive queries: Brave and Tavily filter by date natively and index news. */
+export const AUTO_FRESH_ORDER: readonly GeneralProviderName[] = ['brave', 'tavily', 'exa', 'searxng'];
+
+export function chainFor(
+  category: SearchCategory,
+  generalOrder: readonly GeneralProviderName[],
+  routing: { readonly mode: 'auto' | 'explicit'; readonly intent?: IntentResult } = { mode: 'explicit' }
+): GeneralProviderName[] {
   switch (category) {
     case 'it':
     case 'science':
@@ -34,12 +53,17 @@ export function chainFor(category: SearchCategory, generalOrder: readonly Genera
     case 'news':
       return ['brave', 'tavily', 'exa', 'searxng'];
     default:
-      return [...generalOrder];
+      if (routing.mode === 'explicit') return [...generalOrder];
+      return [...(routing.intent?.intent === 'fresh' ? AUTO_FRESH_ORDER : AUTO_GENERAL_ORDER)];
   }
 }
 
 export interface RouterDeps {
   readonly generalOrder: readonly GeneralProviderName[];
+  /** Default `explicit` (the order is used as given). */
+  readonly generalRouting?: 'auto' | 'explicit';
+  /** it/science: one metered request when SearXNG's results look weak. Default false. */
+  readonly specialisedEscalation?: boolean;
   readonly searxng: SearchExecutor;
   readonly readiness: Readiness;
   readonly meter?: Meter;
@@ -48,11 +72,18 @@ export interface RouterDeps {
   readonly now?: () => number;
 }
 
+export interface ProviderResult {
+  readonly name: GeneralProviderName;
+  readonly responses: SearchCandidate[][];
+  readonly sufficient: boolean;
+}
+
 export function createRoutedExecutor(deps: RouterDeps): SearchExecutor {
   return async (plan, context) => {
-    const chain = chainFor(plan.category, deps.generalOrder);
+    const intent = plan.intent ?? classifyIntent({ query: plan.queries[0], category: plan.category, freshness: plan.freshness, includeDomains: plan.includeDomains });
+    const chain = chainFor(plan.category, deps.generalOrder, { mode: deps.generalRouting ?? 'explicit', intent });
     const fallbacks: { provider: string; reason: string }[] = [];
-    const collected: SearchCandidate[][] = plan.queries.map(() => []);
+    const results: ProviderResult[] = [];
     const notes: string[] = [];
     let unresponsive: ProviderRun['unresponsive'] = [];
     let timeRangeApplied = false;
@@ -63,15 +94,24 @@ export function createRoutedExecutor(deps: RouterDeps): SearchExecutor {
     let attempts = 0;
     let lastFailure: unknown;
     let searxngSucceeded = false;
-    const threshold = plan.includeDomains.length > 0 ? MIN_SUFFICIENT_WITH_INCLUDE : MIN_SUFFICIENT;
+    let searxngWeak = false;
+    let escalated = false;
+    let cached = false;
     const specialised = plan.category === 'it' || plan.category === 'science';
+    const escalation = specialised && (deps.specialisedEscalation ?? false);
 
-    const sufficient = () =>
-      rankCandidates(collected, {
-        includeDomains: plan.includeDomains,
-        excludeDomains: plan.excludeDomains,
-        policy: deps.candidatePolicy
-      }).ranked.length >= threshold;
+    const judge = (responses: readonly (readonly SearchCandidate[])[], kind: ProviderKind) =>
+      assessEvidenceQuality({
+        candidates: rankCandidates(responses, {
+          includeDomains: plan.includeDomains,
+          excludeDomains: plan.excludeDomains,
+          policy: deps.candidatePolicy
+        }).ranked,
+        query: plan.queries[0],
+        kind,
+        intent,
+        includeDomains: plan.includeDomains
+      });
 
     for (const name of chain) {
       if (context.signal.aborted) break;
@@ -82,15 +122,9 @@ export function createRoutedExecutor(deps: RouterDeps): SearchExecutor {
           continue;
         }
 
+        let run: ProviderRun;
         try {
-          const run = await deps.searxng(plan, context);
-          run.responses.forEach((candidates, index) => collected[index].push(...candidates));
-          unresponsive = run.unresponsive;
-          timeRangeApplied = run.timeRangeApplied;
-          queriesSent = run.queriesSent;
-          notes.push(...run.notes);
-          used = 'searxng';
-          searxngSucceeded = true;
+          run = await deps.searxng(plan, context);
         } catch (error) {
           if (context.signal.aborted) throw error;
           lastFailure = error;
@@ -98,14 +132,29 @@ export function createRoutedExecutor(deps: RouterDeps): SearchExecutor {
           continue;
         }
 
-        // In it/science, SearXNG's answer is final while it is usable (no metered spend), even if thin.
-        if (specialised || sufficient()) break;
+        const responses = run.responses.map((list) => [...list]);
+        unresponsive = run.unresponsive;
+        timeRangeApplied = run.timeRangeApplied;
+        queriesSent = run.queriesSent;
+        cached = run.cached ?? false;
+        notes.push(...run.notes);
+        used = 'searxng';
+        searxngSucceeded = true;
+        const quality = judge(responses, 'keyword');
+        results.push({ name, responses, sufficient: quality.sufficient });
+        if (quality.sufficient) break;
+
+        if (specialised) {
+          // Without escalation SearXNG's answer is final in it/science while it is usable, even if thin.
+          if (!escalation) break;
+          searxngWeak = true;
+        }
         fallbacks.push({ provider: 'searxng', reason: 'insufficient' });
         continue;
       }
 
       // Metered provider.
-      if (specialised && searxngSucceeded) break;
+      if (specialised && searxngSucceeded && !searxngWeak) break;
       const provider = deps.metered[name];
       if (!provider || !deps.meter) {
         continue; // not configured: silently absent
@@ -117,7 +166,8 @@ export function createRoutedExecutor(deps: RouterDeps): SearchExecutor {
         continue;
       }
 
-      if (attempts >= MAX_METERED_ATTEMPTS_PER_CALL) {
+      const cap = specialised ? MAX_ESCALATION_ATTEMPTS : MAX_METERED_ATTEMPTS_PER_CALL;
+      if (attempts >= cap) {
         fallbacks.push({ provider: name, reason: 'attempt_cap' });
         continue;
       }
@@ -128,6 +178,7 @@ export function createRoutedExecutor(deps: RouterDeps): SearchExecutor {
       }
 
       attempts += 1;
+      let candidates: SearchCandidate[];
       try {
         const response = await provider.search(
           {
@@ -141,10 +192,11 @@ export function createRoutedExecutor(deps: RouterDeps): SearchExecutor {
           },
           { signal: context.signal, deadline: context.deadline, toolCallId: context.toolCallId, clientKey: context.clientKey }
         );
-        collected[0].push(...response.candidates);
+        candidates = [...response.candidates];
         timeRangeApplied ||= response.diagnostics.timeRangeApplied;
         if (!used || used === 'searxng') queriesSent = [plan.queries[0]];
         used = name;
+        escalated ||= searxngWeak;
         usage = response.usage
           ? { unit: response.usage.unit, amount: response.usage.charged, remaining: response.usage.remaining, basis: 'estimated' }
           : undefined;
@@ -164,7 +216,12 @@ export function createRoutedExecutor(deps: RouterDeps): SearchExecutor {
         continue;
       }
 
-      if (sufficient()) break;
+      const responses: SearchCandidate[][] = plan.queries.map((_, index) => (index === 0 ? candidates : []));
+      const quality = judge(responses, 'semantic');
+      results.push({ name, responses, sufficient: quality.sufficient });
+      if (quality.sufficient) break;
+      // An escalation is one request: its result is used whatever its quality.
+      if (specialised) break;
       fallbacks.push({ provider: name, reason: 'insufficient' });
     }
 
@@ -173,7 +230,11 @@ export function createRoutedExecutor(deps: RouterDeps): SearchExecutor {
       throw failureFor(fallbacks, lastFailure, deps.readiness);
     }
 
-    // Drop the trailing "insufficient" mark of the provider whose results are returned.
+    if (searxngWeak && !escalated) notes.push(NOTES.weakResultsNotEscalated());
+
+    // Drop the trailing "insufficient" mark of the provider whose results lead.
+    const lead = results.find((entry) => entry.sufficient);
+    if (lead) used = lead.name;
     const reported = fallbacks.filter((f) => !(f.provider === used && f.reason === 'insufficient'));
     if (reported.some((f) => f.reason !== 'disabled' && f.provider !== 'searxng') || (used !== 'searxng' && reported.length > 0)) {
       if (!notes.includes(NOTES.meteredFallback())) notes.push(NOTES.meteredFallback());
@@ -190,14 +251,53 @@ export function createRoutedExecutor(deps: RouterDeps): SearchExecutor {
       : undefined;
 
     return {
-      responses: collected,
+      responses: combine(results, lead, plan.queries.length, deps.candidatePolicy),
       unresponsive,
       timeRangeApplied,
       queriesSent: queriesSent.length ? queriesSent : [plan.queries[0]],
       notes,
-      ...(provider ? { provider } : {})
+      ...(provider ? { provider } : {}),
+      ...(cached ? { cached } : {}),
+      routing: { intent: intent.intent, narrow: intent.narrow, meteredDispatched: attempts, escalated }
     };
   };
+}
+
+/**
+ * The leading provider's results as they are; every other provider's results only for URLs the lead
+ * did not return, with their RRF contribution scaled by TAIL_WEIGHT. With no lead (nothing was
+ * sufficient on its own), all results are fused with equal weight, as before.
+ */
+export function combine(
+  results: readonly ProviderResult[],
+  lead: ProviderResult | undefined,
+  queries: number,
+  policy?: CandidatePolicy
+): SearchCandidate[][] {
+  const out: SearchCandidate[][] = Array.from({ length: queries }, () => []);
+  if (!lead) {
+    for (const entry of results) entry.responses.forEach((list, index) => out[index].push(...list));
+    return out;
+  }
+
+  lead.responses.forEach((list, index) => out[index].push(...list));
+  const leadKeys = new Set(rankCandidates(lead.responses, { includeDomains: [], excludeDomains: [], policy }).ranked.map((c) => c.key));
+  for (const entry of results) {
+    if (entry === lead) continue;
+    entry.responses.forEach((list, index) => {
+      for (const candidate of list) {
+        let key: string | undefined;
+        try {
+          key = rankCandidates([[candidate]], { includeDomains: [], excludeDomains: [], policy }).ranked[0]?.key;
+        } catch {
+          key = undefined;
+        }
+        if (key === undefined || leadKeys.has(key)) continue;
+        out[index].push({ ...candidate, rankWeight: (candidate.rankWeight ?? 1) * TAIL_WEIGHT });
+      }
+    });
+  }
+  return out;
 }
 
 const BUDGET_REASONS = new Set(['budget_exhausted', 'daily_cap', 'client_cap', 'account_cap', 'quota_exhausted', 'attempt_cap']);

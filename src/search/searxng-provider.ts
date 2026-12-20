@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import * as z from 'zod/v4';
 
 import {
@@ -22,6 +24,7 @@ import {
   PROVIDER_TITLE_CHARS,
   PacingRefusedError,
   READINESS_PROBE_TIMEOUT_MS,
+  SEARXNG_FRESH_CACHE_TTL_MS,
   type Pacer,
   type TtlCache
 } from './limits.js';
@@ -392,7 +395,10 @@ export function createSearxngProvider(options: SearxngProviderOptions): SearchPr
     }
 
     const timeRange = timeRangeDecision(request);
-    const key = JSON.stringify([request.query.trim(), request.category, request.language ?? '', request.freshness ?? '', timeRange]);
+    // The key is a hash: no query text is kept in memory beyond the request (05 — Caching).
+    const key = createHash('sha256')
+      .update(JSON.stringify([request.query.trim(), request.category, request.language ?? '', request.freshness ?? '', timeRange]))
+      .digest('hex');
     const hit = options.cache?.get(key);
     if (hit) {
       const cachedResponse = hit.value;
@@ -429,7 +435,7 @@ export function createSearxngProvider(options: SearxngProviderOptions): SearchPr
     // Only answers with results are cached, so an engine outage never pins an empty answer. An answer
     // that left engines out (quota or spacing) is not cached either: they may be available again soon.
     if (options.cache && parsed.candidates.length > 0 && result.skipped.length === 0) {
-      options.cache.set(key, parsed);
+      options.cache.set(key, parsed, request.freshness || request.category === 'news' ? SEARXNG_FRESH_CACHE_TTL_MS : undefined);
     }
 
     return parsed;

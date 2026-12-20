@@ -10,6 +10,24 @@ import { EVIDENCE_POOL_BALANCED, EVIDENCE_POOL_DEEP, selectEvidence, type Select
 import { rankLexical, type LexicalDoc } from './lexical.js';
 import { buildShortlist, createLexicalReranker, evidenceEligibility, SHORTLIST_BALANCED, SHORTLIST_DEEP, type Reranker } from './reranker.js';
 import { createConfiguredReranker } from './neural-reranker.js';
+import { classifyIntent, type IntentResult } from './intent.js';
+import {
+  createHostMemory,
+  createTtlCache,
+  DOCUMENT_CACHE_MAX_CHARS,
+  DOCUMENT_CACHE_MAX_ENTRIES,
+  FRESH_DOCUMENT_MAX_AGE_MS,
+  hostMemoryFailure,
+  NEGATIVE_CACHE_MAX_ENTRIES,
+  NEGATIVE_CACHE_TTL_MS,
+  negativeCacheable,
+  type HostMemoryStore,
+  type TtlCacheHandle
+} from './cache.js';
+import { createCachingDocuments, type CachingDocuments } from './document-cache.js';
+import { createSearchMetrics, type SearchMetrics } from './metrics.js';
+import { createTavilyReconciler, type TavilyReconciler, type TavilyReconcilerOverrides } from './tavily-reconcile.js';
+import { sharedRobotsPolicy, type RobotsGate } from '../services/robots.js';
 import { createSelector, queryTerms, rankCandidates, type CandidatePolicy, type RankedCandidate, type Selector } from './candidates.js';
 import type { EnabledSearchConfig } from './config.js';
 import type { ProviderDiagnosticsOutput, WebSearchInput, WebSearchResult, WebSearchSource } from './contract.js';
@@ -111,6 +129,8 @@ export interface SearchPlan {
   readonly freshness?: SearchRequest['freshness'];
   readonly includeDomains: readonly string[];
   readonly excludeDomains: readonly string[];
+  /** Query intent (intent.ts); the router classifies the primary query when absent. */
+  readonly intent?: IntentResult;
 }
 
 export interface ProviderRun {
@@ -120,6 +140,10 @@ export interface ProviderRun {
   readonly queriesSent: readonly string[];
   readonly notes: readonly string[];
   readonly provider?: ProviderDiagnosticsOutput;
+  /** SearXNG answered from its identical-query cache. */
+  readonly cached?: boolean;
+  /** Routing facts for logs and metrics (never sent to the client beyond `applied.intent`). */
+  readonly routing?: { readonly intent: string; readonly narrow: boolean; readonly meteredDispatched: number; readonly escalated: boolean };
 }
 
 export type SearchExecutor = (
@@ -148,6 +172,33 @@ export interface WebSearchServiceDeps {
   readonly documents?: { readonly service: DocumentService; readonly requestTimeoutMs: number; readonly maxFetchBytes: number };
   /** Second ranking stage (default: lexical, which keeps the BM25 order). */
   readonly reranker?: Reranker;
+  /** Search caches (M6-T2): documents, negative URL cache, host fetchability memory. None when absent. */
+  readonly caches?: SearchCaches;
+  /** In-memory counters for /health/search (M6-T4). */
+  readonly metrics?: SearchMetrics;
+}
+
+/** The page caches shared by all searches of a process (05 — Caching). `web_fetch` never uses them. */
+export interface SearchCaches {
+  readonly documents: CachingDocuments;
+  readonly documentStore: TtlCacheHandle<RetrievedDocument>;
+  readonly negative: TtlCacheHandle<string>;
+  readonly hostMemory: HostMemoryStore;
+}
+
+export function createSearchCaches(inner: DocumentService, options: { robots?: RobotsGate; now?: () => number; policy?: CandidatePolicy } = {}): SearchCaches {
+  const documentStore = createTtlCache<RetrievedDocument>({
+    maxEntries: DOCUMENT_CACHE_MAX_ENTRIES,
+    maxWeight: DOCUMENT_CACHE_MAX_CHARS,
+    weigh: (document) => document.markdown.length,
+    ...(options.now ? { now: options.now } : {})
+  });
+  return {
+    documents: createCachingDocuments(inner, { cache: documentStore, ...(options.robots ? { robots: options.robots } : {}), ...(options.policy ? { policy: options.policy } : {}) }),
+    documentStore,
+    negative: createTtlCache<string>({ maxEntries: NEGATIVE_CACHE_MAX_ENTRIES, ...(options.now ? { now: options.now } : {}) }),
+    hostMemory: createHostMemory(options.now)
+  };
 }
 
 export function createWebSearchService(deps: WebSearchServiceDeps): WebSearchService {
@@ -163,7 +214,12 @@ export function createWebSearchService(deps: WebSearchServiceDeps): WebSearchSer
 
     // 1. Rate: per client, then process-wide (02 — Limits and deadlines). Checked before anything
     //    else so that every web_search call counts, valid or not.
-    checkRate(limits, context.clientIp);
+    try {
+      checkRate(limits, context.clientIp);
+    } catch (error) {
+      deps.metrics?.count('rateLimited');
+      throw error;
+    }
 
     const includeDomains = normaliseDomains(input.includeDomains);
     const excludeDomains = normaliseDomains(input.excludeDomains);
@@ -192,6 +248,7 @@ export function createWebSearchService(deps: WebSearchServiceDeps): WebSearchSer
     // The deadline starts when the handler accepts the call, so readiness and queue wait count.
     // Deadlines are wall-clock (the injectable `now` is for reporting and ledger timestamps).
     const deadline = createDeadline(Math.min(profile.deadlineMs, deps.config.deadlineMs), context.signal);
+    const metrics = deps.metrics;
     try {
       // 2. Readiness: an unavailable backend is reported without queueing.
       const availability = await deps.availability.check({ forceProbe: true });
@@ -202,7 +259,7 @@ export function createWebSearchService(deps: WebSearchServiceDeps): WebSearchSer
       // 3. A search slot, waiting at most 3 s (and never past the deadline).
       const release = await acquireSearchSlot(limits.searches, context.signal, Math.min(SEARCH_SLOT_WAIT_MS, deadline.remaining()));
       try {
-        return await runSearch(deps, now, {
+        const result = await runSearch(deps, now, {
           input,
           context,
           started,
@@ -216,13 +273,35 @@ export function createWebSearchService(deps: WebSearchServiceDeps): WebSearchSer
           profile,
           limits
         });
+        metrics?.count('searches');
+        if (result.status === 'partial') metrics?.count('searchesPartial');
+        if (result.status === 'no_results') metrics?.count('searchesNoResults');
+        metrics?.observe('totalMs', result.diagnostics.elapsedMs);
+        metrics?.observe('responseTokens', result.budget.estimated);
+        return result;
       } finally {
         release();
       }
+    } catch (error) {
+      if (metrics) countFailure(metrics, error, context.signal.aborted);
+      throw error;
     } finally {
       deadline.dispose();
     }
   };
+}
+
+function countFailure(metrics: SearchMetrics, error: unknown, cancelled: boolean): void {
+  if (cancelled || (error instanceof SearchToolError && error.type === 'ABORTED')) {
+    metrics.count('cancelled');
+    return;
+  }
+  metrics.count('searchesFailed');
+  if (error instanceof SearchToolError) {
+    if (error.type === 'SEARCH_BUSY') metrics.count('busyRejections');
+    if (error.type === 'SEARCH_RATE_LIMITED') metrics.count('rateLimited');
+    if (error.type === 'TIMEOUT') metrics.count('deadlineHits');
+  }
 }
 
 interface SearchCall {
@@ -284,13 +363,15 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
   const mode = input.mode;
   const signal = deadline.signal;
 
+  const intent = classifyIntent({ query: planned.queries[0], category: input.category, freshness: input.freshness, includeDomains });
   const plan: SearchPlan = {
     queries: planned.queries,
     category: input.category,
     language: input.language,
     freshness: input.freshness,
     includeDomains,
-    excludeDomains
+    excludeDomains,
+    intent
   };
 
   let run: ProviderRun;
@@ -309,14 +390,23 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
     throw error;
   }
 
-  const { ranked, counts } = rankCandidates(run.responses, {
+  const fused = rankCandidates(run.responses, {
     includeDomains,
     excludeDomains,
     policy: deps.candidatePolicy
   });
+  const counts = fused.counts;
+  // Freshness post-filter (M6-T1): when no provider filtered by date, drop candidates whose stated
+  // date is older than the window; undated candidates are kept (a note says so).
+  const ranked =
+    input.freshness && !run.timeRangeApplied
+      ? fused.ranked.filter((candidate) => withinFreshness(candidate.publishedAt, input.freshness as NonNullable<WebSearchInput['freshness']>, now()))
+      : fused.ranked;
+  const fresh = Boolean(input.freshness) || input.category === 'news';
   // Stage timings for the "Search completed" log.
   const trace = { providerMs: Date.now() - providerStarted, fetchMs: 0, convertMs: 0, retrievalMs: 0 };
 
+  const rankIndex = new Map(ranked.map((candidate, index) => [candidate.key, index]));
   // Balanced and deep: read pages (05 — Page selection, Page retrieval).
   let reading: Reading | undefined;
   if (mode !== 'discovery') {
@@ -325,7 +415,10 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
       createSelector(ranked, {
         diversity: includeDomains.length === 0,
         queryTerms: queryTerms(planned.queries[0]),
-        ...(mode === 'balanced' ? { excerptAware: { freshness: Boolean(input.freshness) } } : {})
+        ...(mode === 'balanced' ? { excerptAware: { freshness: Boolean(input.freshness) } } : {}),
+        ...(deps.caches
+          ? { hostMemory: deps.caches.hostMemory, negativeCache: { get: (key: string) => deps.caches?.negative.get(key) } }
+          : {})
       })
     );
     let retrieval: RetrievalResult | undefined;
@@ -339,7 +432,9 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
         deadline,
         signal,
         fetchPerHost: call.limits.fetchPerHost,
-        document: deps.documents.service
+        document: deps.caches ? deps.caches.documents.forSearch(fresh ? { maxAgeMs: FRESH_DOCUMENT_MAX_AGE_MS } : {}) : deps.documents.service,
+        rankOf: (candidate) => rankIndex.get(candidate.key) ?? Number.MAX_SAFE_INTEGER,
+        ...(deps.caches ? { onOutcome: (candidate, outcome) => remember(deps.caches as SearchCaches, candidate, outcome) } : {})
       });
       trace.fetchMs = retrieval.trace.fetchMs;
       trace.convertMs = retrieval.trace.convertMs;
@@ -378,6 +473,8 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
     notes.push(NOTES.fewResults());
   }
   const pagesRead = reading?.retrieval?.pages.length ?? 0;
+  const dateConflicts = (reading?.retrieval?.pages ?? []).filter(({ candidate, document }) => datesConflict(document.metadata?.publishedAt, candidate.publishedAt)).length;
+  if (dateConflicts > 0) notes.push(NOTES.dateConflict(dateConflicts));
   if (reading && ranked.length > 0) {
     if (passages?.allZero) notes.push(NOTES.noPassageMatched());
     else if (pagesRead === 0 && (passages?.passages ?? 0) === 0 && reading.target > 0) notes.push(NOTES.noPageRead());
@@ -396,6 +493,7 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
     applied: {
       ...(sentDiffers ? { queries: [...run.queriesSent] } : {}),
       category: input.category,
+      intent: intent.intent,
       ...(input.language ? { language: input.language } : {}),
       ...(input.freshness ? { freshness: { requested: input.freshness, providerFilter: run.timeRangeApplied } } : {}),
       ...(includeDomains.length ? { includeDomains } : {}),
@@ -427,13 +525,37 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
     : packDiscovery(base, ranked, maxResults, budget.limit);
   const packMs = Date.now() - packStarted;
 
+  const documentHits = deps.caches ? (reading?.retrieval?.pages ?? []).filter(({ document }) => deps.caches?.documents.wasCached(document)).length : 0;
+  const metrics = deps.metrics;
+  if (metrics) {
+    metrics.observe('providerMs', trace.providerMs);
+    if (run.cached) metrics.count('cacheHits');
+    if (documentHits) metrics.count('documentCacheHits', documentHits);
+    if (reading?.retrieval) {
+      metrics.count('pagesAttempted', reading.retrieval.attempted);
+      metrics.count('pagesFetched', pagesRead);
+      metrics.observe('fetchStageMs', trace.retrievalMs);
+      if (reading.retrieval.stoppedBy === 'window') metrics.count('deadlineHits');
+    }
+    if (passages) metrics.observe('rerankMs', passages.ms.rerank);
+    if (run.routing?.meteredDispatched) metrics.count('meteredDispatched', run.routing.meteredDispatched);
+    if (run.routing?.escalated) metrics.count('meteredEscalations');
+    if (run.provider?.fallbacks.length) metrics.count('meteredFallbacks');
+  }
+
   deps.logger.info('Search completed', {
-    requestId: toolCallId,
+    requestId: toolCallId.replace(/-/g, '').slice(0, 8),
     mode,
     status: result.status,
     queryChars: input.query.length,
     ...(deps.config.logQueries ? { query: input.query } : {}),
-    cache: 'miss',
+    cache: run.cached ? 'hit' : 'miss',
+    ...(documentHits ? { documentCacheHits: documentHits } : {}),
+    intent: intent.intent,
+    ...(run.routing ? { meteredDispatched: run.routing.meteredDispatched, escalated: run.routing.escalated } : {}),
+    ranking: result.diagnostics.ranking,
+    ...(result.diagnostics.rerankerFallback ? { rerankerFallback: result.diagnostics.rerankerFallback } : {}),
+    deadlineHit: reading?.retrieval?.stoppedBy === 'window',
     provider: run.provider?.used ?? 'searxng',
     counts: { received: counts.received, candidates: ranked.length, merged: counts.merged, sources: result.sources.length },
     ms: {
@@ -454,6 +576,39 @@ async function runSearch(deps: WebSearchServiceDeps, now: () => number, call: Se
   });
 
   return result;
+}
+
+/** Freshness windows for the post-filter (05 — Freshness). */
+export const FRESHNESS_WINDOW_MS = {
+  day: 24 * 60 * 60 * 1000,
+  week: 7 * 24 * 60 * 60 * 1000,
+  month: 31 * 24 * 60 * 60 * 1000,
+  year: 366 * 24 * 60 * 60 * 1000
+} as const;
+
+/** Undated (or unparsable) candidates are kept; dated ones must fall inside the window. */
+export function withinFreshness(publishedAt: string | undefined, freshness: keyof typeof FRESHNESS_WINDOW_MS, now: number): boolean {
+  if (!publishedAt) return true;
+  const at = Date.parse(publishedAt);
+  if (!Number.isFinite(at)) return true;
+  return at >= now - FRESHNESS_WINDOW_MS[freshness];
+}
+
+const DATE_CONFLICT_MS = 2 * 24 * 60 * 60 * 1000;
+
+/** Page and engine dates both stated and more than two days apart. */
+export function datesConflict(pageDate: string | undefined, engineDate: string | undefined): boolean {
+  if (!pageDate || !engineDate) return false;
+  const a = Date.parse(pageDate);
+  const b = Date.parse(engineDate);
+  return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) > DATE_CONFLICT_MS;
+}
+
+/** Cache bookkeeping after each page outcome (M6-T2): negative URL cache and host fetchability memory. */
+function remember(caches: SearchCaches, candidate: RankedCandidate, outcome: { readonly failure?: string }): void {
+  if (!outcome.failure) return;
+  if (negativeCacheable(outcome.failure)) caches.negative.set(candidate.key, outcome.failure, NEGATIVE_CACHE_TTL_MS);
+  if (hostMemoryFailure(outcome.failure)) caches.hostMemory.record(candidate.host);
 }
 
 interface Reading {
@@ -908,6 +1063,7 @@ export function createSearxngExecutor(provider: SearchProvider, readiness: Readi
     else if (settled.some((s) => s.status === 'rejected')) notes.push(NOTES.alternateFailed());
 
     const responses: SearchCandidate[][] = settled.map((s) => (s.status === 'fulfilled' ? [...s.value.candidates] : []));
+    const cached = settled.every((s) => s.status === 'fulfilled' && s.value.diagnostics.cached === true);
     const unresponsive = new Map<string, EngineFailureReason>();
     const skipped = new Map<string, 'quota' | 'spacing'>();
     let timeRangeApplied = false;
@@ -934,7 +1090,8 @@ export function createSearxngExecutor(provider: SearchProvider, readiness: Readi
       unresponsive: [...unresponsive].map(([engine, reason]) => ({ engine, reason })),
       timeRangeApplied,
       queriesSent: requests.map((r) => r.query),
-      notes
+      notes,
+      ...(cached ? { cached } : {})
     };
   };
 }
@@ -1002,8 +1159,24 @@ export async function searchHealth(search: SearchServices, config: AppConfig): P
       loaded: false,
       lastFallback: null
     },
-    rssMb: Math.round(process.memoryUsage().rss / (1024 * 1024))
+    ...(search.tavilyReconciler ? { tavilyReconciliation: search.tavilyReconciler.status() } : {}),
+    rssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+    caches: {
+      ...(search.searxngCache ? { provider: { entries: search.searxngCache.size } } : {}),
+      ...(search.caches
+        ? {
+            documents: pick(search.caches.documentStore.stats()),
+            negative: pick(search.caches.negative.stats()),
+            hosts: search.caches.hostMemory.stats()
+          }
+        : {})
+    },
+    ...(search.metrics ? search.metrics.snapshot() : {})
   };
+}
+
+function pick(stats: { entries: number; weight: number; hits: number; misses: number; coalesced: number }) {
+  return { entries: stats.entries, weight: stats.weight, hits: stats.hits, misses: stats.misses, coalesced: stats.coalesced };
 }
 
 /** The search bundle built once per process (02 — orchestrator). */
@@ -1022,6 +1195,14 @@ export interface SearchServices {
   readonly engineUsage?: EngineUsageStore;
   /** The passage reranker chosen from `WEB_SEARCH_RERANKER`, built once here. */
   readonly reranker?: Reranker;
+  /** Page caches (M6-T2) and counters (M6-T4), process-wide. */
+  readonly caches?: SearchCaches;
+  readonly metrics?: SearchMetrics;
+  readonly searxngCache?: TtlCache<SearchProviderResponse>;
+  /** Automatic Tavily billing reconciliation (present only when Tavily is enabled). */
+  readonly tavilyReconciler?: TavilyReconciler;
+  /** Stops timers and closes stores; called at shutdown. */
+  close(): void;
 }
 
 export interface SearchServiceOverrides {
@@ -1050,12 +1231,18 @@ export interface SearchServiceOverrides {
   readonly searxngEngineUsage?: EngineUsageStore | null;
   /** Test seam: the passage reranker (default: chosen from `WEB_SEARCH_RERANKER`). */
   readonly reranker?: Reranker;
+  /** Search page caches; defaults to fresh in-memory caches. `null` disables (tests and evaluation). */
+  readonly caches?: SearchCaches | null;
+  /** robots.txt policy re-checked on document cache hits (test seam; production: the shared policy). */
+  readonly documentRobots?: RobotsGate;
+  /** Tavily auto-reconciliation: `null` disables; otherwise test seams (fetch, base URL, timers). */
+  readonly tavilyReconciler?: TavilyReconcilerOverrides | null;
 }
 
 export function createSearchServices(config: AppConfig, logger: Logger, overrides: SearchServiceOverrides = {}): SearchServices {
   const search = config.search;
   if (!search?.enabled) {
-    return { enabled: false, ...(search && 'reason' in search && search.reason ? { disabledReason: search.reason } : {}) };
+    return { enabled: false, ...(search && 'reason' in search && search.reason ? { disabledReason: search.reason } : {}), close() {} };
   }
 
   const outboundSecrets = collectSecrets(config);
@@ -1068,6 +1255,10 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
     }
   }
 
+  const searxngCache =
+    overrides.provider || overrides.searxngCache === null
+      ? undefined
+      : (overrides.searxngCache ?? new TtlCache<SearchProviderResponse>(SEARXNG_CACHE_TTL_MS, SEARXNG_CACHE_MAX_ENTRIES, overrides.now));
   const provider =
     overrides.provider ??
     createSearxngProvider({
@@ -1077,9 +1268,7 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
       now: overrides.now,
       outboundSecrets,
       ...(overrides.searxngPacer === null ? {} : { pacer: overrides.searxngPacer ?? SEARXNG_PACER }),
-      ...(overrides.searxngCache === null
-        ? {}
-        : { cache: overrides.searxngCache ?? new TtlCache<SearchProviderResponse>(SEARXNG_CACHE_TTL_MS, SEARXNG_CACHE_MAX_ENTRIES, overrides.now) }),
+      ...(searxngCache ? { cache: searxngCache } : {}),
       ...(engineUsage ? { engineUsage } : {})
     });
   const readiness = createReadiness({ provider, logger, now: overrides.now });
@@ -1094,6 +1283,7 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
   }
 
   let meter: Meter | undefined;
+  let tavilyReconciler: TavilyReconciler | undefined;
   const metered: Partial<Record<MeteredProviderName, SearchProvider>> = {};
   if (Object.keys(keys).length > 0) {
     const ledger = overrides.ledger ?? openLedger();
@@ -1126,6 +1316,23 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
     if (keys.brave) metered.brave = withMeteredSlot('brave', createBraveProvider({ meter, now: overrides.now }), limits.provider);
     if (keys.exa) metered.exa = withMeteredSlot('exa', createExaProvider({ meter, logger, now: overrides.now }), limits.provider);
     if (keys.tavily) metered.tavily = withMeteredSlot('tavily', createTavilyProvider({ meter, now: overrides.now }), limits.provider);
+
+    // Tavily's PayGo confirmation expires after 24 h: re-confirm it automatically (owner-approved
+    // 2026-12-20). Only for an enabled Tavily; each run also needs a healthy ledger and an attestation.
+    // Under the test runner it starts only when a test asks for it, so no test can reach Tavily.
+    if (keys.tavily && overrides.tavilyReconciler !== null) {
+      const seams = overrides.tavilyReconciler ?? {};
+      tavilyReconciler = createTavilyReconciler({
+        ledger,
+        apiKey: keys.tavily,
+        logger,
+        ...(overrides.now ? { now: overrides.now } : {}),
+        ...(overrides.meterFetchFn ? { fetchFn: overrides.meterFetchFn } : {}),
+        ...(overrides.meterBaseUrls?.tavily ? { baseUrl: overrides.meterBaseUrls.tavily } : {}),
+        ...seams
+      });
+      if (!process.env.NODE_TEST_CONTEXT || overrides.tavilyReconciler) tavilyReconciler.start();
+    }
   }
 
   // WEB_SEARCH_RERANKER=neural → the cross-encoder with lexical fallback; otherwise lexical, and the
@@ -1134,6 +1341,8 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
   const availability = routedAvailability(readiness, meter);
   const executor = createRoutedExecutor({
     generalOrder: search.generalProviders,
+    generalRouting: search.generalRouting,
+    specialisedEscalation: search.specialisedEscalation,
     searxng: createSearxngExecutor(withSearxngSlot(provider, limits.provider), readiness),
     readiness,
     meter,
@@ -1141,6 +1350,20 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
     candidatePolicy: overrides.candidatePolicy,
     now: overrides.now
   });
+  const documentService = overrides.documentService ?? createDocumentService(config, logger);
+  const caches =
+    overrides.caches === null
+      ? undefined
+      : (overrides.caches ??
+        createSearchCaches(documentService, {
+          ...(overrides.now ? { now: overrides.now } : {}),
+          ...(overrides.candidatePolicy ? { policy: overrides.candidatePolicy } : {}),
+          // Re-checked on every cache hit, through the same robots.txt policy as the fetch path.
+          ...(config.respectRobotsTxt === false
+            ? {}
+            : { robots: overrides.documentRobots ?? (overrides.documentService ? undefined : sharedRobotsPolicy(config.userAgent)) })
+        }));
+  const metrics = createSearchMetrics();
   const webSearch = createWebSearchService({
     config: search,
     executor,
@@ -1154,10 +1377,12 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
     reranker,
     // Production: the guarded document service, private hosts refused. Only a test may replace it.
     documents: {
-      service: overrides.documentService ?? createDocumentService(config, logger),
+      service: documentService,
       requestTimeoutMs: config.requestTimeoutMs,
       maxFetchBytes: config.maxFetchBytes
-    }
+    },
+    ...(caches ? { caches } : {}),
+    metrics
   });
 
   return {
@@ -1168,8 +1393,15 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
     availability,
     limits,
     reranker,
+    metrics,
+    ...(caches ? { caches } : {}),
+    ...(searxngCache ? { searxngCache } : {}),
     ...(meter ? { meter } : {}),
-    ...(engineUsage ? { engineUsage } : {})
+    ...(engineUsage ? { engineUsage } : {}),
+    ...(tavilyReconciler ? { tavilyReconciler } : {}),
+    close() {
+      tavilyReconciler?.stop();
+    }
   };
 }
 

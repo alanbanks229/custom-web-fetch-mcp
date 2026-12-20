@@ -17,7 +17,11 @@ export const NOTES = {
     `No results. ${count} search engine${count === 1 ? '' : 's'} did not respond, so this may not mean nothing exists. Try alternateQueries or retry later.`,
   alternateFailed: () => 'An alternate query failed; results come from the other queries.',
   primaryFailed: () => 'The primary query failed; results come from the alternate queries.',
-  freshnessNotFiltered: () => 'Results were not filtered by date (not supported for this category).',
+  freshnessNotFiltered: () => 'Freshness was applied to dated results only; undated results were kept.',
+  dateConflict: (count: number) =>
+    `${count} source${count === 1 ? "'s" : "s'"} page date and search-engine date differ by more than two days; the page date is shown.`,
+  weakResultsNotEscalated: () =>
+    'The free search engines returned little that matches this query, and no credit-metered provider was available to supplement them. Consider category "general" or alternateQueries.',
   alternatesNotSentToMetered: () => 'Alternate queries are not sent to credit-metered providers; only the primary query was used.',
   enginesSkipped: (entries: readonly string[]) =>
     `Some search engines were left out to stay within their rate limits: ${entries.join(', ')}.`,

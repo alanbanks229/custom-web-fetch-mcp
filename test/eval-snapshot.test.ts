@@ -229,7 +229,10 @@ test('runSnapshot through the real SearXNG adapter: pacing, Brave exclusion, ret
   const fetched: string[] = [];
   const documentService: DocumentService = async (request) => {
     fetched.push(request.url);
-    return document(request.url, `# Widget\n\n${LONG('the widget')}\n\nThe widget default timeout is 30 seconds.`);
+    // Distinct pages per URL, so document dedupe (M6-T3) keeps both.
+    const host = new URL(request.url).hostname;
+    const distinct = Array.from({ length: 80 }, (_, i) => `${host}-w${i}`).join(' ');
+    return document(request.url, `# Widget\n\n${LONG('the widget')}\n\nThe widget default timeout is 30 seconds.\n\n${distinct}`);
   };
   const sleeps: number[] = [];
   const dir = mkdtempSync(path.join(os.tmpdir(), 'eval-snap-'));

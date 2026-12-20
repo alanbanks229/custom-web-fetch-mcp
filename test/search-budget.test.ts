@@ -97,7 +97,9 @@ test('budget: schema-maximal input at 600 fits, and the fully shrunken envelope 
     executor: executorReturning({
       responses: [candidates(40, includeDomains)],
       unresponsive,
-      notes: ['An alternate query failed; results come from the other queries.']
+      notes: ['An alternate query failed; results come from the other queries.'],
+      // The provider filtered by date (M6-T1): otherwise the freshness post-filter drops these dated candidates.
+      timeRangeApplied: true
     }),
     availability: READY,
     logger: silentLogger

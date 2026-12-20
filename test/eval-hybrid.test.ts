@@ -166,10 +166,13 @@ function fakeDocuments(delay: (url: string) => number = () => 0): { service: Doc
     calls.set(request.url, (calls.get(request.url) ?? 0) + 1);
     const ms = delay(request.url);
     if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
+    // A per-URL tag keeps fixture pages distinct, so document dedupe (M6-T3) does not merge them.
+    const tag = `v${[...request.url].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7)}`;
+    const distinct = Array.from({ length: 80 }, (_, i) => `${tag}w${i}`).join(' ');
     if (request.url.includes(EXA_HOST)) {
-      return page(request.url, `# Exa page\n\n${paragraph('EXAPAGEMARKER', 3)}\n\nThe widget default timeout is 30 seconds according to EXAPAGEMARKER.`);
+      return page(request.url, `# Exa page\n\n${paragraph('EXAPAGEMARKER', 3)}\n\nThe widget default timeout is 30 seconds according to EXAPAGEMARKER.\n\n${distinct}`);
     }
-    return page(request.url, `# Widget\n\n${paragraph('timeout', 4)}\n\nThe widget default timeout is 30 seconds unless configured.\n\n${paragraph('history', 2)}`);
+    return page(request.url, `# Widget\n\n${paragraph('timeout', 4)}\n\nThe widget default timeout is 30 seconds unless configured.\n\n${paragraph('history', 2)}\n\n${distinct}`);
   };
   return { service, calls };
 }

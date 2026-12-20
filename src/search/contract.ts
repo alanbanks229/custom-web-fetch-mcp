@@ -123,6 +123,7 @@ export const webSearchOutputSchema = z.object({
   applied: z.object({
     queries: z.array(z.string()).optional(),
     category: z.string(),
+    intent: z.string().optional(),
     language: z.string().optional(),
     freshness: z.object({ requested: z.string(), providerFilter: z.boolean() }).optional(),
     includeDomains: z.array(z.string()).optional(),

@@ -36,6 +36,11 @@ export interface SearchCandidate {
   readonly retrievedAt?: string;
   /** Provider request identifier, when the provider returns one. */
   readonly requestId?: string;
+  /**
+   * Internal, set by the router only: scales this candidate's RRF contribution (results of a provider
+   * that was not sufficient on its own follow the leading provider's as a down-weighted tail).
+   */
+  readonly rankWeight?: number;
 }
 
 export type EngineFailureReason =

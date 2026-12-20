@@ -6,6 +6,8 @@ import { loadConfig } from './config.js';
 import { createSearchServices } from './search/web-search.js';
 import { createLogger } from './utils/logger.js';
 
+const SHUTDOWN_GRACE_MS = 10_000;
+
 async function main(): Promise<void> {
   const config = loadConfig();
   const logger = createLogger(config.logLevel);
@@ -51,7 +53,8 @@ async function main(): Promise<void> {
         })
         .catch(() => undefined);
 
-      // Metered providers: one local, network-free line (never a provider call at startup).
+      // Metered providers: one local, network-free line. (The only provider call a server makes on its
+      // own is the Tavily billing reconciliation, scheduled a few seconds after startup when enabled.)
       if (search.meter) {
         const status = Object.fromEntries(
           search.meter.enabledProviders().map((name) => {
@@ -64,10 +67,27 @@ async function main(): Promise<void> {
     }
   });
 
+  // Shutdown: stop accepting connections, stop search timers (Tavily reconciliation), close idle
+  // keep-alive connections, and exit when in-flight requests finish. A second signal, or 10 s without
+  // finishing, exits at once.
+  let shuttingDown = false;
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.on(signal, () => {
+      if (shuttingDown) {
+        logger.warn(`Received ${signal} again, exiting now`);
+        process.exit(1);
+      }
+      shuttingDown = true;
       logger.info(`Received ${signal}, shutting down`);
+      search.close();
+      const force = setTimeout(() => {
+        logger.warn('Shutdown took longer than 10 s; closing remaining connections');
+        server.closeAllConnections();
+        process.exit(process.exitCode ?? 0);
+      }, SHUTDOWN_GRACE_MS);
+      force.unref();
       server.close((error) => {
+        clearTimeout(force);
         if (error) {
           logger.error('Failed to shut down cleanly', {
             message: error.message,
@@ -79,6 +99,7 @@ async function main(): Promise<void> {
 
         process.exitCode = 0;
       });
+      server.closeIdleConnections();
     });
   }
 }

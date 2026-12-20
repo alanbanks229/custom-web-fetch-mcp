@@ -254,6 +254,11 @@ export interface UsageLedger {
   activeBlock(provider: MeteredProviderName, context: { keyFingerprint?: string; pricingVerifiedOn: string }): ActiveBlock | undefined;
   recordReport(provider: MeteredProviderName, report: ReportInput): void;
   latestReport(provider: MeteredProviderName): StoredReport | undefined;
+  /**
+   * Cross-process single-flight for periodic jobs (Tavily reconciliation): true and the lease is
+   * taken when no process took it within `ttlMs`; false otherwise or when the ledger is not usable.
+   */
+  claimLease(name: string, ttlMs: number): boolean;
   attest(provider: MeteredProviderName, attestation: { safeguards: boolean; terms: boolean; usageFloor: number }): void;
   verification(provider: MeteredProviderName): Verification | undefined;
   usage(provider: MeteredProviderName, clientKey?: string): UsageFigures;
@@ -305,6 +310,9 @@ class UnhealthyLedger implements UsageLedger {
   }
   latestReport(): StoredReport | undefined {
     return undefined;
+  }
+  claimLease(): boolean {
+    return false;
   }
   attest(): void {
     this.refuse();
@@ -669,6 +677,33 @@ class SqliteLedger implements UsageLedger {
 
   latestReport(provider: MeteredProviderName): StoredReport | undefined {
     return this.latestReportRow(provider);
+  }
+
+  claimLease(name: string, ttlMs: number): boolean {
+    if (this.unhealthyDetail) return false;
+    const key = `lease:${name}`;
+    return this.write(() => {
+      const at = this.now();
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        const row = this.db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined;
+        const last = row ? Number(row.value) : Number.NaN;
+        if (Number.isFinite(last) && last <= at && at - last < ttlMs) {
+          this.db.exec('ROLLBACK');
+          return false;
+        }
+        this.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, String(at));
+        this.db.exec('COMMIT');
+        return true;
+      } catch (error) {
+        try {
+          this.db.exec('ROLLBACK');
+        } catch {
+          // already rolled back
+        }
+        throw error;
+      }
+    });
   }
 
   attest(provider: MeteredProviderName, attestation: { safeguards: boolean; terms: boolean; usageFloor: number }): void {

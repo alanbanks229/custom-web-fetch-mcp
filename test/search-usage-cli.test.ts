@@ -226,14 +226,17 @@ test('search:usage --reconcile: a null paygo_limit on the Researcher plan counts
     assert.match(t.lines.join('\n'), /pay-as-you-go ON — Tavily blocked/);
     assert.deepEqual(meterAt().usable('tavily'), { usable: false, reason: 'paygo_enabled' });
 
-    // 5. A malformed response is a failed reconciliation and records nothing.
-    const before = ledgerAt().latestReport('tavily');
+    // 5. A malformed response is a failed reconciliation. Since the owner's 2026-12-20 safeguard it
+    //    also records an unconfirmed report, so the newest report can never be an older confirmation.
     api.respond((_req, res) => json(res, 200, { account: 'nope' }));
     clock += 60_000;
     t.lines.length = 0;
     assert.equal(await reconcile(), 1);
     assert.match(t.lines.join('\n'), /tavily: reconciliation failed/);
-    assert.deepEqual(ledgerAt().latestReport('tavily'), before);
+    const latest = ledgerAt().latestReport('tavily');
+    assert.equal(latest?.paygoConfirmedOff, false);
+    assert.equal(latest?.source, 'tavily_usage_malformed');
+    assert.equal(latest?.fetchedAt, clock);
 
     assert.ok(!t.lines.join('\n').includes(SYNTHETIC_KEYS.tavily), 'key printed');
   } finally {

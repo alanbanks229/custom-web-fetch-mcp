@@ -14,10 +14,9 @@ import { readBodyCapped } from '../search/http.js';
 import { initLedger, isMeteredProvider, openLedger, recoverLedger, type UsageLedger } from '../search/ledger.js';
 import { createMeter } from '../search/meter.js';
 import { loadPricing } from '../search/pricing.js';
-import { parseTavilyUsage } from '../search/tavily-provider.js';
+import { reconcileTavily } from '../search/tavily-reconcile.js';
 
 const BRAVE_ADMIN_USAGE = 'https://api.search.brave.com/admin/v1/usage';
-const TAVILY_USAGE = 'https://api.tavily.com/usage';
 const BRAVE_ADMIN_API_VERSION = '2026-12-07';
 const RECONCILE_TIMEOUT_MS = 10_000;
 
@@ -217,49 +216,47 @@ async function reconcileAll(options: CliOptions, ledgerPath: string | undefined,
   }
 
   // Tavily: GET /usage with the search key. Pay-as-you-go must be confirmed off before Tavily is usable.
+  // The same function runs in the server's automatic reconciler (src/search/tavily-reconcile.ts).
   const tavilyKey = options.env.TAVILY_API_KEY?.trim();
   if (!tavilyKey) {
     io.out('tavily: skipped (TAVILY_API_KEY not set)');
   } else {
     try {
-      const json = await getJson(fetchFn, new URL(testBaseUrl ? `${testBaseUrl}/usage` : TAVILY_USAGE), { Authorization: `Bearer ${tavilyKey}` });
-      const usage = parseTavilyUsage(json);
-      if (usage.planUsage === undefined) throw new Error('unexpected response shape');
-      // An explicit null paygo_limit counts only on the free Researcher plan AND only once the owner has
-      // attested Tavily's billing settings in this ledger (owner-approved amendment 2026-12-19).
-      const nullBasisWithoutAttestation = usage.paygoBasis === 'null_limit_researcher' && !ledger.verification('tavily');
-      const confirmedOff = usage.paygoConfirmedOff && !nullBasisWithoutAttestation;
-      ledger.recordReport('tavily', {
-        periodStart: monthStart(now()),
-        periodEnd: nextMonthStart(now()),
-        used: usage.planUsage,
-        effectiveAt: now(),
-        paygoConfirmedOff: confirmedOff,
-        ...(usage.planLimit !== undefined ? { planLimit: usage.planLimit } : {}),
-        source: confirmedOff && usage.paygoBasis === 'null_limit_researcher' ? 'tavily_usage_null_limit_researcher' : 'tavily_usage'
-      });
-      const explicitlyOn =
-        (usage.paygoLimit !== undefined && usage.paygoLimit > 0) ||
-        (usage.paygoUsage !== undefined && usage.paygoUsage > 0) ||
-        (usage.planLimit !== undefined && usage.planLimit > 1_000);
-      if (explicitlyOn) {
-        const pricing = loadPricing();
-        ledger.block('tavily', 'paygo_enabled', { ...(pricing.ok ? { pricingVerifiedOn: pricing.pricing.verifiedOn } : {}) });
+      const outcome = await reconcileTavily({ ledger, apiKey: tavilyKey, fetchFn, now, ...(testBaseUrl ? { baseUrl: testBaseUrl } : {}) });
+      const credits = (planUsage: number | undefined, planLimit: number | undefined) =>
+        `tavily: ${planUsage} of ${planLimit ?? '?'} plan credits used (provider-reported, account-wide); `;
+      switch (outcome.kind) {
+        case 'confirmed_off':
+          io.out(
+            credits(outcome.planUsage, outcome.planLimit) +
+              (outcome.basis === 'null_limit_researcher'
+                ? 'pay-as-you-go confirmed off (paygo_limit null on the free Researcher plan, paygo_usage 0, owner attestation on record)'
+                : 'pay-as-you-go confirmed off')
+          );
+          break;
+        case 'paygo_enabled':
+          io.out(credits(outcome.planUsage, outcome.planLimit) + 'pay-as-you-go ON — Tavily blocked');
+          break;
+        case 'unconfirmed':
+          if (outcome.reason === 'malformed' || outcome.reason === 'http_client_error') {
+            failures += 1;
+            io.out(
+              `tavily: reconciliation failed (${outcome.reason === 'malformed' ? 'unexpected response shape' : 'HTTP client error'}); recorded as not confirmed — Tavily stays unusable`
+            );
+          } else {
+            io.out(
+              credits(outcome.planUsage, outcome.planLimit) +
+                (outcome.reason === 'null_limit_without_attestation'
+                  ? 'pay-as-you-go NOT confirmed off — paygo_limit is null; attest Tavily first (attest tavily --safeguards --terms --usage <n>)'
+                  : 'pay-as-you-go NOT confirmed off — Tavily stays unusable')
+            );
+          }
+          break;
+        case 'no_response':
+          failures += 1;
+          io.out(`tavily: reconciliation failed (${outcome.reason}); nothing recorded`);
+          break;
       }
-      io.out(
-        `tavily: ${usage.planUsage} of ${usage.planLimit ?? '?'} plan credits used (provider-reported, account-wide); ` +
-          `pay-as-you-go ${
-            confirmedOff
-              ? usage.paygoBasis === 'null_limit_researcher'
-                ? 'confirmed off (paygo_limit null on the free Researcher plan, paygo_usage 0, owner attestation on record)'
-                : 'confirmed off'
-              : explicitlyOn
-                ? 'ON — Tavily blocked'
-                : nullBasisWithoutAttestation
-                  ? 'NOT confirmed off — paygo_limit is null; attest Tavily first (attest tavily --safeguards --terms --usage <n>)'
-                  : 'NOT confirmed off — Tavily stays unusable'
-          }`
-      );
     } catch (error) {
       failures += 1;
       io.out(`tavily: reconciliation failed (${(error as Error).message})`);

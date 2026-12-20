@@ -88,6 +88,7 @@ export function shrinkEnvelope(result: WebSearchResult, limit: number): void {
   }
 
   const steps: Array<() => void> = [
+    () => delete result.applied.intent, // informative only (routing amendment 2026-12-20)
     () => delete result.applied.excludeDomains,
     () => delete result.applied.includeDomains,
     () => delete result.applied.queries,

@@ -1,6 +1,7 @@
 import type { DocumentService, RetrievedDocument } from '../services/document.js';
 import { WebFetchError } from '../services/errors.js';
 import { dedupeKey, normaliseUrl, type RankedCandidate, type Selector } from './candidates.js';
+import { canonicalKey, jaccard, NEAR_DUPLICATE_JACCARD, shingles } from './dedupe.js';
 import {
   DOCUMENT_MARKDOWN_MAX_CHARS,
   FETCH_ATTEMPTS_HARD_CAP,
@@ -78,6 +79,14 @@ export interface RetrievalArgs {
   readonly reserveMs?: number;
   readonly byteBudget?: number;
   readonly concurrency?: number;
+  /**
+   * Candidate rank (lower is better) for document dedupe; defaults to RRF order. With
+   * `dedupeDocuments: false` only the same-final-URL rule applies (evaluation ablations).
+   */
+  readonly rankOf?: (candidate: RankedCandidate) => number;
+  readonly dedupeDocuments?: boolean;
+  /** Each settled page fetch (successes and failures), for the caches' bookkeeping. */
+  readonly onOutcome?: (candidate: RankedCandidate, outcome: { readonly failure?: string; readonly document?: RetrievedDocument }) => void;
 }
 
 type Outcome =
@@ -144,6 +153,21 @@ export async function retrievePages(args: RetrievalArgs): Promise<RetrievalResul
   const inflight = new Set<Promise<void>>();
   let wake: (() => void) | undefined;
 
+  const dedupe = args.dedupeDocuments ?? true;
+  const rankOf = args.rankOf ?? ((candidate: RankedCandidate) => -candidate.rrf);
+  const shingleSets = new Map<RankedCandidate, Set<number>>();
+  const canonicalOf = new Map<RankedCandidate, string | undefined>();
+
+  /** Moves a kept page to the duplicates (of `keeper`); duplicates of it now point at `keeper`. */
+  const demote = (index: number, keeper: RankedCandidate) => {
+    const [dropped] = pages.splice(index, 1);
+    for (const [key, owner] of [...keptKeys]) if (owner === dropped.candidate) keptKeys.delete(key);
+    for (let i = 0; i < duplicates.length; i += 1) {
+      if (duplicates[i].of === dropped.candidate) duplicates[i] = { ...duplicates[i], of: keeper };
+    }
+    duplicates.push({ ...dropped, of: keeper });
+  };
+
   const handle = (outcome: Outcome) => {
     if (outcome.kind === 'not_started') {
       notStarted += 1;
@@ -153,6 +177,7 @@ export async function retrievePages(args: RetrievalArgs): Promise<RetrievalResul
 
     if (outcome.kind === 'failed') {
       failures.push({ candidate: outcome.candidate, failure: outcome.failure });
+      args.onOutcome?.(outcome.candidate, { failure: outcome.failure });
       return;
     }
 
@@ -162,14 +187,47 @@ export async function retrievePages(args: RetrievalArgs): Promise<RetrievalResul
     trace.convertMs += document.timings.convertMs;
     if (document.quality.thin) {
       failures.push({ candidate, failure: 'thin_content' });
+      args.onOutcome?.(candidate, { failure: 'thin_content' });
       return;
     }
+    args.onOutcome?.(candidate, { document });
 
     const key = finalKey(document.finalUrl) ?? candidate.key;
     const of = keptKeys.get(key) ?? keptKeys.get(candidate.key);
     if (of) {
       duplicates.push({ candidate, document, of });
       return;
+    }
+
+    if (dedupe) {
+      // Canonical link: this page names a page already read → this one is dropped.
+      const canonical = canonicalKey(document);
+      const target = canonical !== undefined && canonical !== key && canonical !== candidate.key ? keptKeys.get(canonical) : undefined;
+      if (target) {
+        duplicates.push({ candidate, document, of: target });
+        return;
+      }
+
+      // A page already read names this one as canonical → that one is dropped, this one kept.
+      for (let i = pages.length - 1; i >= 0; i -= 1) {
+        const named = canonicalOf.get(pages[i].candidate);
+        if (named !== undefined && (named === key || named === candidate.key)) demote(i, candidate);
+      }
+
+      // Near-duplicate text: the better-ranked document is kept.
+      const own = shingles(document.markdown);
+      for (let i = 0; i < pages.length; i += 1) {
+        const other = pages[i];
+        if (jaccard(own, shingleSets.get(other.candidate) ?? new Set()) < NEAR_DUPLICATE_JACCARD) continue;
+        if (rankOf(other.candidate) <= rankOf(candidate)) {
+          duplicates.push({ candidate, document, of: other.candidate });
+          return;
+        }
+        demote(i, candidate);
+        i -= 1;
+      }
+      shingleSets.set(candidate, own);
+      canonicalOf.set(candidate, canonical);
     }
 
     keptKeys.set(key, candidate);
@@ -209,7 +267,8 @@ export async function retrievePages(args: RetrievalArgs): Promise<RetrievalResul
         })
         .then(
           (document): Outcome => ({ kind: 'ok', candidate, document }),
-          (error): Outcome => ({ kind: 'failed', candidate, failure: classifyFetchError(error) })
+          // A search that stopped waiting (its page timeout or the stage stopping) reads as a timeout.
+          (error): Outcome => ({ kind: 'failed', candidate, failure: page.signal.aborted ? 'timeout' : classifyFetchError(error) })
         );
       // Our own bound: the page timeout or the stage stopping, whichever comes first.
       const cutOff = new Promise<Outcome>((resolve) => {
