@@ -62,7 +62,7 @@ test('health/search: body in each state', async () => {
     assert.equal(ready.reason, null);
     assert.equal(ready.lastProbeAt, new Date(clock.now()).toISOString());
     assert.deepEqual(ready.provider, { name: 'searxng', version: '2026.12.12+24d2ed53d', engines: 13 });
-    assert.deepEqual(ready.reranker, { configured: 'lexical' });
+    assert.deepEqual(ready.reranker, { configured: 'lexical', loaded: false, lastFallback: null });
     assert.equal(typeof ready.rssMb, 'number');
     assert.doesNotMatch(JSON.stringify(ready), /127\.0\.0\.1|http:/, 'no URL in the body');
 

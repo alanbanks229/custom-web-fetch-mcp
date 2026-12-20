@@ -6,7 +6,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { loadTasks } from '../eval/common.js';
-import { buildVariant, cutToTokens, errorForFailure, readSnapshot, replayTask, scoreSnapshot } from '../eval/score.js';
+import { answerPassagesLost, buildVariant, comparePair, cutToTokens, errorForFailure, readSnapshot, replayTask, scoreSnapshot } from '../eval/score.js';
+import type { Reranker } from '../src/search/reranker.js';
 import { estimateTokens } from '../src/search/budget.js';
 import { classifyFetchError } from '../src/search/retrieval.js';
 
@@ -130,4 +131,57 @@ test('variant B cuts each page from the top within its token share', () => {
   assert.ok(text.startsWith(cut));
   assert.ok(cut.length > 200);
   assert.equal(cutToTokens('short', 100), 'short');
+});
+
+test('variant D: scored with the given reranker, compared with C, absent without one', async () => {
+  // A stand-in for the neural reranker: reverses the shortlist and reports every pair as scored.
+  const calls: number[] = [];
+  const reversing: Reranker = {
+    rerank: async (_query, shortlist) => {
+      calls.push(shortlist.length);
+      return { ranked: [...shortlist].reverse(), ranking: 'neural', rerankedCount: shortlist.length };
+    }
+  };
+  const { value, attempts } = await withoutNetwork(() => scoreSnapshot({ snapshotDir: SNAPSHOT, tasks: tasks(), neural: reversing, neuralNote: 'D: fake.' }));
+  assert.deepEqual(attempts, []);
+  assert.ok(calls.length > 0);
+  const fx1 = value.scores.find((s) => s.task.id === 'FX-1');
+  const d = fx1?.variants?.get(2500)?.get('D');
+  assert.ok(d);
+  assert.equal(d.rerank?.ranking, 'neural');
+  assert.equal(d.rerank?.rerankedCount, d.rerank?.shortlist);
+  assert.match(value.markdown, /- Variants: A, B, C, C0, E, D\. D: fake\./);
+  assert.match(value.markdown, /## Variant D vs C \(M5-T3 quality\)/);
+  assert.match(value.markdown, /Quality criterion \(dev\): net wins -?\d+ ≥ 4: (yes|no);/);
+
+  const comparison = comparePair(value.scores, 2500);
+  assert.equal(comparison.wins + comparison.losses + comparison.ties, comparison.tasks.length);
+  assert.ok(!comparison.tasks.some((t) => t.id === 'FX-3'), 'engine failures are excluded');
+  assert.deepEqual(comparison.passageLost, comparison.tasks.filter((t) => t.passagesLost > 0).map((t) => t.id));
+  assert.equal(typeof d.answerPassagesLostVsC, 'number', 'FX-1 has answer patterns, so D records passages lost against C');
+  assert.match(value.markdown, /per task: (yes|no); per passage: (yes|no) → \*\*(pass|fail)\*\*/);
+
+  const plain = await scoreSnapshot({ snapshotDir: SNAPSHOT, tasks: tasks() });
+  assert.equal(plain.scores.find((s) => s.task.id === 'FX-1')?.variants?.get(2500)?.get('D'), undefined);
+  assert.ok(!plain.markdown.includes('Variant D vs C'));
+  const { tasks: snapshots } = readSnapshot(SNAPSHOT);
+  const task = tasks().find((t) => t.id === 'FX-1');
+  assert.ok(task);
+  const replay = await replayTask(task, snapshots.get('FX-1') as never);
+  await assert.rejects(() => buildVariant(replay, 'D', 2500), /needs a neural reranker/);
+});
+
+test('answerPassagesLost counts base answer-bearing passages the other result does not present', () => {
+  const patterns = [/answer \d+/i];
+  const base = ['The answer 42 is here.', 'No match in this one.', 'Another answer 7\n  with  spacing.'];
+  // Same text with different whitespace, and a containing passage, both count as presented.
+  assert.equal(answerPassagesLost(base, ['Intro. Another answer 7 with spacing. Outro.', 'The answer 42  is here.'], patterns), 0);
+  // A different answer-bearing passage does not stand in for the one C had.
+  assert.equal(answerPassagesLost(base, ['The answer 99 is elsewhere.', 'Another answer 7 with spacing.'], patterns), 1);
+  assert.equal(answerPassagesLost(base, [], patterns), 2);
+  // An answer-bearing span of C's passage (neighbouring chunks joined differently) is the same answer;
+  // a span of it without the answer is not.
+  assert.equal(answerPassagesLost(['Lead in. The answer 42 is here.'], ['The answer 42 is here.'], patterns), 0);
+  assert.equal(answerPassagesLost(['Lead in. The answer 42 is here.'], ['Lead in.'], patterns), 1);
+  assert.equal(answerPassagesLost(['No match.'], [], patterns), 0);
 });

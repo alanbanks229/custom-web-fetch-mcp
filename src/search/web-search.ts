@@ -5,10 +5,11 @@ import { WebFetchError, type WebFetchErrorType } from '../services/errors.js';
 import { createDocumentService, type DocumentService, type RetrievedDocument } from '../services/document.js';
 import type { Logger } from '../utils/logger.js';
 import { fillEstimate, measure, packResult, resolveBudget, shrinkEnvelope, type PackItem, type PackSource, type SearchMode } from './budget.js';
-import { chunkDocument, type Chunk } from './chunker.js';
+import { chunkDocument } from './chunker.js';
 import { EVIDENCE_POOL_BALANCED, EVIDENCE_POOL_DEEP, selectEvidence, type SelectedPassage } from './evidence.js';
 import { rankLexical, type LexicalDoc } from './lexical.js';
-import { buildShortlist, createLexicalReranker, SHORTLIST_BALANCED, SHORTLIST_DEEP, type Reranker } from './reranker.js';
+import { buildShortlist, createLexicalReranker, evidenceEligibility, SHORTLIST_BALANCED, SHORTLIST_DEEP, type Reranker } from './reranker.js';
+import { createConfiguredReranker } from './neural-reranker.js';
 import { createSelector, queryTerms, rankCandidates, type CandidatePolicy, type RankedCandidate, type Selector } from './candidates.js';
 import type { EnabledSearchConfig } from './config.js';
 import type { ProviderDiagnosticsOutput, WebSearchInput, WebSearchResult, WebSearchSource } from './contract.js';
@@ -145,7 +146,7 @@ export interface WebSearchServiceDeps {
   readonly modeProfile?: ModeProfileOverride;
   /** Page reading (balanced, deep). Without it nothing is fetched (unit tests of other stages). */
   readonly documents?: { readonly service: DocumentService; readonly requestTimeoutMs: number; readonly maxFetchBytes: number };
-  /** Second ranking stage (default: lexical, which keeps the BM25 order). M5 adds the neural one. */
+  /** Second ranking stage (default: lexical, which keeps the BM25 order). */
   readonly reranker?: Reranker;
 }
 
@@ -563,11 +564,9 @@ async function rankPassages(
   });
   const rerankMs = Date.now() - rerankStarted;
 
-  // Eligibility (05 — Evidence selection): lexical → BM25 score above zero; neural → every
-  // shortlist passage (the model scored them), the rest by the lexical rule.
-  const bm25 = new Map(lexical.ranked.map((scored) => [scored.chunk, scored.score]));
-  const inShortlist = new Set(shortlist.map((scored) => scored.chunk));
-  const eligible = (chunk: Chunk) => (bm25.get(chunk) ?? 0) > 0 || (outcome.ranking === 'neural' && inShortlist.has(chunk));
+  // Eligibility (05 — Evidence selection): BM25 score above zero, or scored by the model (the
+  // first `rerankedCount` entries of the outcome).
+  const eligible = evidenceEligibility(outcome, lexical.ranked);
   const selected = selectEvidence([...outcome.ranked, ...rest], { pool, budgetTokens: args.limit, eligible });
   return {
     sources,
@@ -998,7 +997,11 @@ export async function searchHealth(search: SearchServices, config: AppConfig): P
     lastProbeAt: current.checkedAt !== undefined ? new Date(current.checkedAt).toISOString() : null,
     ...(provider ? { provider } : {}),
     ...(providers.length ? { providers } : {}),
-    reranker: { configured: config.search?.enabled ? config.search.reranker : 'lexical' },
+    reranker: search.reranker?.status?.() ?? {
+      configured: config.search?.enabled ? config.search.reranker : 'lexical',
+      loaded: false,
+      lastFallback: null
+    },
     rssMb: Math.round(process.memoryUsage().rss / (1024 * 1024))
   };
 }
@@ -1017,6 +1020,8 @@ export interface SearchServices {
   readonly limits?: SearchLimits;
   /** SearXNG per-engine quotas and spacing (absent when a test disables it or injects a provider). */
   readonly engineUsage?: EngineUsageStore;
+  /** The passage reranker chosen from `WEB_SEARCH_RERANKER`, built once here. */
+  readonly reranker?: Reranker;
 }
 
 export interface SearchServiceOverrides {
@@ -1043,6 +1048,8 @@ export interface SearchServiceOverrides {
    * the test runner: a private in-memory store). `null` disables (tests only).
    */
   readonly searxngEngineUsage?: EngineUsageStore | null;
+  /** Test seam: the passage reranker (default: chosen from `WEB_SEARCH_RERANKER`). */
+  readonly reranker?: Reranker;
 }
 
 export function createSearchServices(config: AppConfig, logger: Logger, overrides: SearchServiceOverrides = {}): SearchServices {
@@ -1121,6 +1128,9 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
     if (keys.tavily) metered.tavily = withMeteredSlot('tavily', createTavilyProvider({ meter, now: overrides.now }), limits.provider);
   }
 
+  // WEB_SEARCH_RERANKER=neural → the cross-encoder with lexical fallback; otherwise lexical, and the
+  // optional packages are never imported. Nothing is loaded until the first rerank.
+  const reranker = overrides.reranker ?? createConfiguredReranker(search, logger);
   const availability = routedAvailability(readiness, meter);
   const executor = createRoutedExecutor({
     generalOrder: search.generalProviders,
@@ -1141,6 +1151,7 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
     outboundSecrets,
     limits,
     ...(overrides.modeProfile ? { modeProfile: overrides.modeProfile } : {}),
+    reranker,
     // Production: the guarded document service, private hosts refused. Only a test may replace it.
     documents: {
       service: overrides.documentService ?? createDocumentService(config, logger),
@@ -1149,7 +1160,17 @@ export function createSearchServices(config: AppConfig, logger: Logger, override
     }
   });
 
-  return { enabled: true, readiness, provider, webSearch, availability, limits, ...(meter ? { meter } : {}), ...(engineUsage ? { engineUsage } : {}) };
+  return {
+    enabled: true,
+    readiness,
+    provider,
+    webSearch,
+    availability,
+    limits,
+    reranker,
+    ...(meter ? { meter } : {}),
+    ...(engineUsage ? { engineUsage } : {})
+  };
 }
 
 /**

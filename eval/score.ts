@@ -13,9 +13,20 @@ import { EVIDENCE_POOL_BALANCED, EVIDENCE_POOL_DEEP, selectEvidence, type Select
 import { rankLexical, type LexicalDoc } from '../src/search/lexical.js';
 import { createDeadline, KeyedSemaphore, PAGE_BODY_MAX_BYTES, PAGE_FETCHES_PER_HOST, PASSAGES_PER_SEARCH, resolveModeProfiles } from '../src/search/limits.js';
 import { normaliseDomains, planQueries } from '../src/search/query.js';
-import { buildShortlist, createLexicalReranker, SHORTLIST_BALANCED, SHORTLIST_DEEP, type Reranker } from '../src/search/reranker.js';
+import { createNeuralReranker, DEFAULT_MANIFEST_PATH } from '../src/search/neural-reranker.js';
+import {
+  buildShortlist,
+  createLexicalReranker,
+  evidenceEligibility,
+  RerankerFallbackError,
+  SHORTLIST_BALANCED,
+  SHORTLIST_DEEP,
+  type Reranker,
+  type RerankerFallbackReason
+} from '../src/search/reranker.js';
 import { retrievePages, type RetrievalResult } from '../src/search/retrieval.js';
 import type { SearchCandidate } from '../src/search/types.js';
+import { createLogger } from '../src/utils/logger.js';
 import { packDiscovery, packReading } from '../src/search/web-search.js';
 import {
   REPORTS_DIR,
@@ -67,18 +78,22 @@ import {
  * stage functions, and writes a Markdown report. Makes no network request: provider responses
  * and pages come from the snapshot files only.
  *
- * Variants (07 — Variants; D is added in M5-T3):
+ * Variants (07 — Variants):
  *   A  search snippets only (discovery packing)
  *   B  pages read, each cut from the top at an equal share of the budget
  *   C  lexical ranking + redundancy-aware evidence selection (the default pipeline)
  *   C0 C with NAV_PENALTY off (the navigation-penalty decision)
  *   E  C without redundancy-aware selection (plain top-N)
+ *   D  C plus the real neural reranker (M5-T3); scored only when a reranker is passed in
+ *      (`ScoreOptions.neural`; the command line loads the provisioned model)
  */
 
 export const DEFAULT_BUDGETS = [800, 2_500, 6_000] as const;
 export const GATE_BUDGET = 2_500;
+/** The variants every run scores (and eval:hybrid scores). D is added on top when a neural reranker is given. */
 export const VARIANTS = ['A', 'B', 'C', 'C0', 'E'] as const;
-export type Variant = (typeof VARIANTS)[number];
+export const NEURAL_VARIANT = 'D' as const;
+export type Variant = (typeof VARIANTS)[number] | typeof NEURAL_VARIANT;
 const MAX_RESULTS = 10;
 const REPLAY_MAX_PAGES = 8;
 
@@ -156,6 +171,16 @@ interface PassageRanking {
   readonly selected: readonly SelectedPassage[];
   readonly ranking: 'lexical' | 'neural' | 'none';
   readonly allZero: boolean;
+  /** The reranker outcome (absent when no reranker ran: no passages, or every BM25 score zero). */
+  readonly rerank?: RerankSummary;
+}
+
+/** What the reranker did for one packed result (reported for D). */
+export interface RerankSummary {
+  readonly ranking: 'lexical' | 'neural';
+  readonly rerankedCount: number;
+  readonly shortlist: number;
+  readonly fallback?: RerankerFallbackReason;
 }
 
 export interface Replay {
@@ -237,7 +262,7 @@ export async function replayTask(task: EvalTask, snapshot: TaskSnapshot, policy?
   };
 }
 
-/** Variant C (and C0, E): the passage stage of web-search.ts with the evaluation switches. */
+/** Variant C (and C0, E, D): the passage stage of web-search.ts with the evaluation switches. */
 export async function rankPassagesForEval(
   replay: Replay,
   limit: number,
@@ -273,11 +298,15 @@ export async function rankPassagesForEval(
   const { shortlist, rest } = buildShortlist(lexical.ranked, replay.mode === 'deep' ? SHORTLIST_DEEP : SHORTLIST_BALANCED, (i) => fetched.has(i));
   const reranker = options.reranker ?? createLexicalReranker();
   const outcome = await reranker.rerank(replay.queries[0], shortlist, { signal: new AbortController().signal, deadlineMs: 60_000 });
-  const bm25 = new Map(lexical.ranked.map((scored) => [scored.chunk, scored.score]));
-  const inShortlist = new Set(shortlist.map((scored) => scored.chunk));
-  const eligible = (chunk: Chunk) => (bm25.get(chunk) ?? 0) > 0 || (outcome.ranking === 'neural' && inShortlist.has(chunk));
+  const eligible = evidenceEligibility(outcome, lexical.ranked);
   const selected = selectEvidence([...outcome.ranked, ...rest], { pool, budgetTokens: limit, eligible, diversity: options.diversity });
-  return { sources, passages: docs.length, selected, ranking: outcome.ranking, allZero: false };
+  const rerank: RerankSummary = {
+    ranking: outcome.ranking,
+    rerankedCount: outcome.rerankedCount,
+    shortlist: shortlist.length,
+    ...(outcome.fallback ? { fallback: outcome.fallback } : {})
+  };
+  return { sources, passages: docs.length, selected, ranking: outcome.ranking, allZero: false, rerank };
 }
 
 /** Variant B: one passage per read page, its Markdown cut from the top at an equal share of the budget. */
@@ -343,16 +372,32 @@ function baseEnvelope(replay: Replay, limit: number, reading: boolean): WebSearc
   } as WebSearchResult;
 }
 
-/** Builds one variant's packed result at one budget. */
-export async function buildVariant(replay: Replay, variant: Variant, limit: number): Promise<WebSearchResult> {
-  if (variant === 'A' || !replay.reading) return packDiscovery(baseEnvelope(replay, limit, false), replay.ranked, MAX_RESULTS, limit);
+/** Builds one variant's packed result at one budget. D needs `options.neural` (the neural reranker). */
+export async function buildVariant(replay: Replay, variant: Variant, limit: number, options: { neural?: Reranker } = {}): Promise<WebSearchResult> {
+  return (await buildVariantWithRerank(replay, variant, limit, options)).result;
+}
+
+async function buildVariantWithRerank(
+  replay: Replay,
+  variant: Variant,
+  limit: number,
+  options: { neural?: Reranker }
+): Promise<{ result: WebSearchResult; rerank?: RerankSummary }> {
+  if (variant === 'A' || !replay.reading) return { result: packDiscovery(baseEnvelope(replay, limit, false), replay.ranked, MAX_RESULTS, limit) };
+  if (variant === NEURAL_VARIANT && !options.neural) throw new Error('Variant D needs a neural reranker');
   const passages =
     variant === 'B'
       ? truncationPassages(replay, limit)
-      : await rankPassagesForEval(replay, limit, { navPenalty: variant !== 'C0', diversity: variant !== 'E' });
+      : await rankPassagesForEval(replay, limit, {
+          navPenalty: variant !== 'C0',
+          diversity: variant !== 'E',
+          ...(variant === NEURAL_VARIANT ? { reranker: options.neural } : {})
+        });
   const base = baseEnvelope(replay, limit, true);
   base.diagnostics.ranking = passages.ranking;
-  return packReading(base, replay.ranked, replay.reading as never, { ...passages, ms: { chunk: 0, lexical: 0, rerank: 0 } } as never, MAX_RESULTS, limit);
+  if (passages.rerank?.fallback && variant === NEURAL_VARIANT) base.diagnostics.rerankerFallback = passages.rerank.fallback;
+  const result = packReading(base, replay.ranked, replay.reading as never, { ...passages, ms: { chunk: 0, lexical: 0, rerank: 0 } } as never, MAX_RESULTS, limit);
+  return { result, ...(passages.rerank ? { rerank: passages.rerank } : {}) };
 }
 
 // ── Metrics per task ──────────────────────────────────────────────────────────────────────────
@@ -376,6 +421,10 @@ export interface VariantMetrics {
   /** Every variant but A (whose passages are search snippets, not page text). */
   readonly citation?: CitationResult;
   readonly budgetCheck?: BudgetCheck;
+  /** D only: what the neural reranker did (absent when no reranker ran). */
+  readonly rerank?: RerankSummary;
+  /** D only, tasks with answer patterns: C's answer-bearing passages that D does not present (see `answerPassagesLost`). */
+  readonly answerPassagesLostVsC?: number;
 }
 
 /** The ranked passage list a variant presents: evidence by rank (A: the listed sources' title and snippet). */
@@ -387,6 +436,23 @@ export function rankedTexts(result: WebSearchResult, variant: Variant): { texts:
   const urlOf = new Map(result.sources.map((source) => [source.id, source.url]));
   const evidence = result.evidence.map((item, index) => ({ item, index })).sort((a, b) => a.item.rank - b.item.rank || a.index - b.index);
   return { texts: evidence.map(({ item }) => item.text), urls: evidence.map(({ item }) => urlOf.get(item.source) ?? '') };
+}
+
+const normaliseSpace = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+/**
+ * Per-passage reading of the M5-T3 loss criterion: how many of `base`'s answer-bearing passages
+ * `other` does not present. Texts are compared whitespace normalised, across sources. A passage
+ * counts as presented when one of `other`'s passages contains it, or when an answer-bearing passage
+ * of `other` is part of it (evidence selection joins neighbouring chunks, so the same answer can
+ * arrive as a shorter span of the same text).
+ */
+export function answerPassagesLost(baseTexts: readonly string[], otherTexts: readonly string[], patterns: readonly RegExp[]): number {
+  const other = otherTexts.map((text) => ({ text: normaliseSpace(text), answer: isAnswerBearing(text, patterns) }));
+  return baseTexts.filter((text) => isAnswerBearing(text, patterns)).filter((text) => {
+    const needle = normaliseSpace(text);
+    return !other.some((candidate) => candidate.text.includes(needle) || (candidate.answer && needle.includes(candidate.text)));
+  }).length;
 }
 
 export function variantMetrics(task: EvalTask, result: WebSearchResult, variant: Variant, asOf: Date): VariantMetrics {
@@ -479,7 +545,8 @@ export async function scoreTask(
   budgets: readonly number[],
   asOf: Date,
   policy?: CandidatePolicy,
-  arm: EvalArm = 'searxng'
+  arm: EvalArm = 'searxng',
+  neural?: Reranker
 ): Promise<TaskScore> {
   const unsupported = isUnsupported(task, arm);
   if (!snapshot) return { task, unsupported, status: 'missing', unresponsive: 0, enginesUnresponsive: [], enginesAnswered: [], droppedBrave: 0, pagesAttempted: 0, pagesRead: 0, replayMisses: 0 };
@@ -502,11 +569,21 @@ export async function scoreTask(
 
   const readUrls = (replay.reading?.retrieval?.pages ?? []).flatMap(({ candidate, document }) => [candidate.url, document.finalUrl]);
   const variants = new Map<number, Map<Variant, VariantMetrics>>();
+  const patterns = compilePatterns(task.answerPatterns);
   for (const budget of budgets) {
     const perVariant = new Map<Variant, VariantMetrics>();
-    for (const variant of VARIANTS) {
-      const result = await buildVariant(replay, variant, budget);
-      perVariant.set(variant, { ...variantMetrics(task, result, variant, asOf), ...variantExtras(task, replay, result, variant, budget, asOf) });
+    let cTexts: string[] | undefined;
+    for (const variant of variantsFor(neural)) {
+      const { result, rerank } = await buildVariantWithRerank(replay, variant, budget, { neural });
+      if (variant === 'C') cTexts = rankedTexts(result, variant).texts;
+      const lostVsC =
+        variant === NEURAL_VARIANT && cTexts && patterns.length > 0 ? answerPassagesLost(cTexts, rankedTexts(result, variant).texts, patterns) : undefined;
+      perVariant.set(variant, {
+        ...variantMetrics(task, result, variant, asOf),
+        ...variantExtras(task, replay, result, variant, budget, asOf),
+        ...(variant === NEURAL_VARIANT && rerank ? { rerank } : {}),
+        ...(lostVsC !== undefined ? { answerPassagesLostVsC: lostVsC } : {})
+      });
     }
     variants.set(budget, perVariant);
   }
@@ -518,6 +595,11 @@ export async function scoreTask(
     replayMisses: replay.replayMisses.length,
     variants
   };
+}
+
+/** The variants scored in one run: the fixed five, plus D when a neural reranker is given. */
+export function variantsFor(neural: Reranker | undefined): readonly Variant[] {
+  return neural ? [...VARIANTS, NEURAL_VARIANT] : VARIANTS;
 }
 
 // ── Report ────────────────────────────────────────────────────────────────────────────────────
@@ -532,6 +614,10 @@ export interface ScoreOptions {
   readonly tasksFileCommit?: string | null;
   /** The arm the snapshot represents (stored snapshots are SearXNG-only). */
   readonly arm?: EvalArm;
+  /** Variant D's reranker (M5-T3: the real neural reranker). Absent: D is not scored. */
+  readonly neural?: Reranker;
+  /** One line describing D's model, or why D was not scored. */
+  readonly neuralNote?: string;
 }
 
 export interface ScoreOutput {
@@ -560,8 +646,9 @@ export async function scoreSnapshot(options: ScoreOptions): Promise<ScoreOutput>
   const selected = options.tasks.filter((task) => split === 'all' || task.split === split);
   const scores: TaskScore[] = [];
   const arm = options.arm ?? 'searxng';
-  for (const task of selected) scores.push(await scoreTask(task, snapshots.get(task.id), budgets, asOf, options.policy, arm));
-  return { markdown: renderReport({ manifest, scores, budgets, split, arm, tasksFileCommit: options.tasksFileCommit }), scores, manifest };
+  for (const task of selected) scores.push(await scoreTask(task, snapshots.get(task.id), budgets, asOf, options.policy, arm, options.neural));
+  const variants = variantsFor(options.neural);
+  return { markdown: renderReport({ manifest, scores, budgets, split, arm, variants, neuralNote: options.neuralNote, tasksFileCommit: options.tasksFileCommit }), scores, manifest };
 }
 
 const fmt = (value: number | undefined | null, digits = 2) => (value === undefined || value === null || Number.isNaN(value) ? '–' : value.toFixed(digits));
@@ -576,6 +663,8 @@ function renderReport(args: {
   budgets: readonly number[];
   split: SplitOption;
   arm: EvalArm;
+  variants: readonly Variant[];
+  neuralNote?: string;
   tasksFileCommit?: string | null;
 }): string {
   const { manifest, scores, budgets, split } = args;
@@ -590,6 +679,7 @@ function renderReport(args: {
     `- Snapshot: \`${manifest.date}\`, code \`${manifest.code.commit ?? 'unknown'}\`${manifest.code.dirty ? ' (dirty)' : ''}, SearXNG ${manifest.searxng.version ?? 'unknown'}, ${manifest.searxng.engines.length} engines enabled`,
     `- Task file: ${args.tasksFileCommit ? `commit \`${args.tasksFileCommit}\`` : 'commit unknown'}; labels not frozen: ${draft} of ${scores.length}${draft ? ' — **numbers are not valid for decisions until the labels are frozen**' : ''}`,
     `- Split: ${split}. Budgets: ${budgets.join(', ')}. Provider: SearXNG only; Brave-only results excluded before the pipeline; no metered provider. Arm scored: ${args.arm}.`,
+    `- Variants: ${args.variants.join(', ')}.${args.neuralNote ? ` ${args.neuralNote}` : ''}`,
     ...sets.map((entry) => `- ${SET_LABEL[entry.set]}: ${summary(entry.scores)}. Sets are reported separately, never pooled.`),
     ''
   );
@@ -605,7 +695,7 @@ function renderReport(args: {
 const TASK_SETS: readonly TaskSet[] = ['core', 'supplementary'];
 const SET_LABEL: Readonly<Record<TaskSet, string>> = { core: 'Core set', supplementary: 'Supplementary set' };
 
-type RenderArgs = { manifest: SnapshotManifest; scores: readonly TaskScore[]; budgets: readonly number[]; split: SplitOption; arm: EvalArm };
+type RenderArgs = { manifest: SnapshotManifest; scores: readonly TaskScore[]; budgets: readonly number[]; split: SplitOption; arm: EvalArm; variants: readonly Variant[] };
 
 function gateBudgetOf(budgets: readonly number[]): number {
   return budgets.includes(GATE_BUDGET) ? GATE_BUDGET : budgets[Math.floor(budgets.length / 2)];
@@ -707,7 +797,7 @@ function renderCore(args: RenderArgs): string {
       out.push(
         table(
           ['Variant', 'Answer-bearing', 'MRR', 'nDCG@5', 'P@5', 'Duplicate rate', 'Hosts (mean)', 'Est. tokens (mean)', 'Freshness (mean)'],
-          VARIANTS.map((variant) => {
+          args.variants.map((variant) => {
             const metrics = group.map((g) => (g.variants as ReadonlyMap<number, ReadonlyMap<Variant, VariantMetrics>>).get(budget)?.get(variant) as VariantMetrics);
             const scorable = metrics.filter((m) => m.hasAnswer !== null);
             const fresh = metrics.map((m) => m.freshness).filter((f): f is number => typeof f === 'number');
@@ -807,7 +897,7 @@ function renderCore(args: RenderArgs): string {
     const categories = [...new Set(scores.filter((g) => g.task.split === s).map((g) => g.task.category))];
     out.push(
       table(
-        ['Category', 'Tasks', 'Engine failures', 'Source recall', ...VARIANTS.map((v) => `${v} answer-bearing`)],
+        ['Category', 'Tasks', 'Engine failures', 'Source recall', ...args.variants.map((v) => `${v} answer-bearing`)],
         categories.map((category) => {
           const group = scores.filter((g) => g.task.split === s && g.task.category === category && g.status !== 'missing');
           const withSources = group.filter((g) => g.sourceRank !== undefined);
@@ -817,7 +907,7 @@ function renderCore(args: RenderArgs): string {
             group.length,
             group.filter((g) => g.status === 'engine_failure').length,
             pct(withSources.filter((g) => g.status === 'ok' && typeof g.sourceRank === 'number').length, withSources.length),
-            ...VARIANTS.map((variant) => pct(count(ok, variant, gateBudget), ok.length))
+            ...args.variants.map((variant) => pct(count(ok, variant, gateBudget), ok.length))
           ];
         })
       ),
@@ -831,7 +921,7 @@ function renderCore(args: RenderArgs): string {
     out.push(`### ${s}`, '');
     out.push(
       table(
-        ['Task', 'Category', 'Status', 'Source rank', 'Pages read', ...VARIANTS, 'Hosts (C)', 'Senses (C)', 'Notes'],
+        ['Task', 'Category', 'Status', 'Source rank', 'Pages read', ...args.variants, 'Hosts (C)', 'Senses (C)', 'Notes'],
         scores
           .filter((g) => g.task.split === s)
           .map((g) => {
@@ -855,7 +945,7 @@ function renderCore(args: RenderArgs): string {
               g.unsupported ? `${g.status} (unsupported)` : g.status,
               g.sourceRank === undefined ? 'any' : g.sourceRank === null ? 'not found' : g.sourceRank,
               g.status === 'ok' ? g.pagesRead : '',
-              ...VARIANTS.map(cell),
+              ...args.variants.map(cell),
               c ? c.hosts : '',
               c?.senses ? `${c.senses.join(', ') || 'none'}${g.task.minSenses ? ` (need ${g.task.minSenses})` : ''}` : '',
               notes.join('; ')
@@ -866,6 +956,7 @@ function renderCore(args: RenderArgs): string {
     );
   }
 
+  if (args.variants.includes(NEURAL_VARIANT)) out.push(renderNeuralCore(args));
   out.push(renderExtras({ ...args, label: SET_LABEL.core }));
   return out.join('\n');
 }
@@ -924,7 +1015,306 @@ function renderSupplementary(args: RenderArgs): string {
     );
   }
 
+  if (args.variants.includes(NEURAL_VARIANT)) out.push(renderNeuralSupplementary(args));
   out.push(renderExtras({ ...args, label }));
+  return out.join('\n');
+}
+
+// ── Variant D vs C (M5-T3) ────────────────────────────────────────────────────────────────────
+
+/** Category groups of 07 — "When may we say it approaches commercial search?". */
+export const CATEGORY_GROUPS: Readonly<Record<string, string>> = {
+  software_docs: 'Technical',
+  api_usage: 'Technical',
+  programming_errors: 'Technical',
+  troubleshooting: 'Technical',
+  github_repos: 'Technical',
+  long_form_docs: 'Technical',
+  exact_identifiers: 'Technical',
+  scientific_research: 'Research',
+  tech_comparisons: 'Research',
+  multi_source: 'Research',
+  niche_factual: 'Research',
+  recent_news: 'Current',
+  recent_versions: 'Current',
+  ambiguous: 'Judgement',
+  conflicting_sources: 'Judgement',
+  no_answer: 'Judgement'
+};
+export const GROUP_ORDER = ['Technical', 'Research', 'Current', 'Judgement'] as const;
+/** Code-heavy categories (code, identifiers, error text, API names in the passages): the Technical group. */
+export const CODE_HEAVY_GROUP = 'Technical';
+
+export const groupOf = (category: string): string => CATEGORY_GROUPS[category] ?? 'Other';
+
+/** M5-T3 quality thresholds (08 — G5; M5-T3 — Gate). Not tunable. */
+export const NEURAL_GATE = { netWins: 4, mrrGain: 0.05, maxLostPerBudget: 1 } as const;
+
+export type PairOutcome = 'win' | 'loss' | 'tie';
+
+export interface PairTask {
+  readonly id: string;
+  readonly category: string;
+  readonly unsupported: boolean;
+  readonly baseRank: number | null;
+  readonly otherRank: number | null;
+  readonly baseRr: number;
+  readonly otherRr: number;
+  readonly baseHas: boolean;
+  readonly otherHas: boolean;
+  /** Base's answer-bearing passages that `other` does not present (only for C against D; else 0). */
+  readonly passagesLost: number;
+  /** `win`: `other` ranks the first answer-bearing passage higher (a passage beats none). */
+  readonly outcome: PairOutcome;
+}
+
+export interface PairComparison {
+  readonly budget: number;
+  readonly tasks: readonly PairTask[];
+  readonly wins: number;
+  readonly losses: number;
+  readonly ties: number;
+  readonly mrrBase: number;
+  readonly mrrOther: number;
+  /** Tasks whose packed result was answer-bearing with `base` and not with `other` (per-task reading). */
+  readonly lost: readonly string[];
+  /** Tasks where `other` drops at least one answer-bearing passage that `base` presented (per-passage reading; C against D only). */
+  readonly passageLost: readonly string[];
+  readonly gained: readonly string[];
+}
+
+/**
+ * Variant `other` against `base` at one budget, over the given tasks that have answer patterns and
+ * were not engine failures (unsupported tasks stay in, as in the pre-registered core sections).
+ * First answer-bearing rank: lower is better, none is worse than any rank.
+ */
+export function comparePair(scores: readonly TaskScore[], budget: number, base: Variant = 'C', other: Variant = NEURAL_VARIANT): PairComparison {
+  const tasks: PairTask[] = [];
+  for (const g of scores) {
+    if (g.status !== 'ok') continue;
+    const b = g.variants?.get(budget)?.get(base);
+    const o = g.variants?.get(budget)?.get(other);
+    if (!b || !o || b.hasAnswer === null) continue;
+    const br = b.firstAnswerRank ?? Infinity;
+    const or = o.firstAnswerRank ?? Infinity;
+    tasks.push({
+      id: g.task.id,
+      category: g.task.category,
+      unsupported: g.unsupported === true,
+      baseRank: b.firstAnswerRank,
+      otherRank: o.firstAnswerRank,
+      baseRr: b.rr,
+      otherRr: o.rr,
+      baseHas: b.hasAnswer === true,
+      otherHas: o.hasAnswer === true,
+      passagesLost: base === 'C' ? (o.answerPassagesLostVsC ?? 0) : 0,
+      outcome: or < br ? 'win' : or > br ? 'loss' : 'tie'
+    });
+  }
+  return {
+    budget,
+    tasks,
+    wins: tasks.filter((t) => t.outcome === 'win').length,
+    losses: tasks.filter((t) => t.outcome === 'loss').length,
+    ties: tasks.filter((t) => t.outcome === 'tie').length,
+    mrrBase: mean(tasks.map((t) => t.baseRr)),
+    mrrOther: mean(tasks.map((t) => t.otherRr)),
+    lost: tasks.filter((t) => t.baseHas && !t.otherHas).map((t) => t.id),
+    passageLost: tasks.filter((t) => t.passagesLost > 0).map((t) => t.id),
+    gained: tasks.filter((t) => !t.baseHas && t.otherHas).map((t) => t.id)
+  };
+}
+
+export interface NeuralQualityVerdict {
+  readonly gate: PairComparison;
+  readonly perBudget: readonly PairComparison[];
+  readonly netOk: boolean;
+  readonly mrrOk: boolean;
+  /** Per-task reading of the loss criterion: at most `maxLostPerBudget` tasks lose their answer, at every budget. */
+  readonly lostOk: boolean;
+  /** Per-passage (literal) reading: at most `maxLostPerBudget` tasks drop an answer-bearing passage C had, at every budget. */
+  readonly passageLostOk: boolean;
+  /** Every sub-criterion, the loss criterion under both readings. */
+  readonly pass: boolean;
+}
+
+/** The M5-T3 quality criterion for one task group (a split of the core set). */
+export function neuralQuality(scores: readonly TaskScore[], budgets: readonly number[], gateBudget: number): NeuralQualityVerdict {
+  const perBudget = budgets.map((budget) => comparePair(scores, budget));
+  const gate = perBudget.find((c) => c.budget === gateBudget) ?? comparePair(scores, gateBudget);
+  const netOk = gate.wins - gate.losses >= NEURAL_GATE.netWins;
+  const mrrOk = gate.mrrOther - gate.mrrBase >= NEURAL_GATE.mrrGain - 1e-9;
+  const lostOk = perBudget.every((c) => c.lost.length <= NEURAL_GATE.maxLostPerBudget);
+  const passageLostOk = perBudget.every((c) => c.passageLost.length <= NEURAL_GATE.maxLostPerBudget);
+  return { gate, perBudget, netOk, mrrOk, lostOk, passageLostOk, pass: netOk && mrrOk && lostOk && passageLostOk };
+}
+
+const signed = (value: number, digits = 2) => (Number.isNaN(value) ? '–' : `${value >= 0 ? '+' : ''}${value.toFixed(digits)}`);
+const rankCell = (rank: number | null) => (rank === null ? '–' : String(rank));
+
+/** D's reranker outcomes over the scored packed results (ranking neural, or the fallback reason). */
+function rerankOutcomes(scores: readonly TaskScore[], budgets: readonly number[]): string {
+  const counts = new Map<string, number>();
+  let pairs = 0;
+  let results = 0;
+  for (const g of scores) {
+    for (const budget of budgets) {
+      const m = g.variants?.get(budget)?.get(NEURAL_VARIANT);
+      if (!m) continue;
+      const key = m.rerank ? (m.rerank.fallback ? `${m.rerank.ranking} (${m.rerank.fallback})` : m.rerank.ranking) : 'no rerank (no passages or all BM25 zero)';
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      if (m.rerank) {
+        pairs += m.rerank.rerankedCount;
+        results += 1;
+      }
+    }
+  }
+  const parts = [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([key, n]) => `${key}: ${n}`);
+  return `D reranker outcomes over ${budgets.length} budget(s): ${parts.join('; ') || 'none'}. Mean pairs scored per rerank: ${results ? fmt(pairs / results, 1) : '–'}.`;
+}
+
+/** Core set: the M5-T3 quality comparison of D against C, per split, budget, task and category group. */
+function renderNeuralCore(args: RenderArgs): string {
+  const { scores, budgets } = args;
+  const splits = splitsOf(args.split);
+  const gateBudget = gateBudgetOf(budgets);
+  const out: string[] = [];
+  out.push(
+    '## Variant D vs C (M5-T3 quality)',
+    '',
+    `Tasks with answer patterns, engine failures excluded (unsupported tasks stay in, marked). Win: D ranks the first answer-bearing passage higher than C (a passage beats none); loss: lower; tie: same rank or neither has one. MRR over the same tasks. Lost, per task: the packed result is answer-bearing with C and not with D. Lost, per passage: D does not present one of C's answer-bearing passages (whitespace normalised: no D passage contains it, and no answer-bearing D passage is part of it), even if D presents other answer-bearing passages. Quality passes at budget ${gateBudget} when wins − losses ≥ ${NEURAL_GATE.netWins} and MRR(D) − MRR(C) ≥ ${NEURAL_GATE.mrrGain}, and at no budget more than ${NEURAL_GATE.maxLostPerBudget} task is lost; the verdict requires the loss limit under both readings.`,
+    ''
+  );
+  for (const s of splits) {
+    const group = scores.filter((g) => g.task.split === s);
+    const verdict = neuralQuality(group, budgets, gateBudget);
+    out.push(`### ${s}`, '');
+    out.push(
+      table(
+        ['Budget', 'Scorable', 'D wins', 'D losses', 'Ties', 'Net', 'MRR C', 'MRR D', 'Δ MRR', 'Lost, per task (C had, D not)', 'Lost, per passage (tasks)', 'Gained'],
+        verdict.perBudget.map((c) => [
+          c.budget,
+          c.tasks.length,
+          c.wins,
+          c.losses,
+          c.ties,
+          c.wins - c.losses,
+          fmt(c.mrrBase, 3),
+          fmt(c.mrrOther, 3),
+          signed(c.mrrOther - c.mrrBase, 3),
+          c.lost.length ? `${c.lost.length} (${c.lost.join(', ')})` : '0',
+          c.passageLost.length ? `${c.passageLost.length} (${c.passageLost.map((id) => `${id}: ${c.tasks.find((t) => t.id === id)?.passagesLost}`).join(', ')})` : '0',
+          c.gained.length ? `${c.gained.length} (${c.gained.join(', ')})` : '0'
+        ])
+      ),
+      '',
+      `Quality criterion (${s}): net wins ${verdict.gate.wins - verdict.gate.losses} ≥ ${NEURAL_GATE.netWins}: ${verdict.netOk ? 'yes' : 'no'}; Δ MRR ${signed(verdict.gate.mrrOther - verdict.gate.mrrBase, 3)} ≥ ${NEURAL_GATE.mrrGain}: ${verdict.mrrOk ? 'yes' : 'no'}; lost ≤ ${NEURAL_GATE.maxLostPerBudget} at every budget, per task: ${verdict.lostOk ? 'yes' : 'no'}; per passage: ${verdict.passageLostOk ? 'yes' : 'no'} → **${verdict.pass ? 'pass' : 'fail'}**${verdict.netOk && verdict.mrrOk && verdict.lostOk && !verdict.passageLostOk ? ' (pass under the per-task reading only)' : ''}.`,
+      ''
+    );
+
+    out.push(`Per task (first answer-bearing rank C → D, outcome for D):`, '');
+    const ids = verdict.perBudget[0]?.tasks.map((t) => t.id) ?? [];
+    out.push(
+      table(
+        ['Task', 'Category', ...verdict.perBudget.flatMap((c) => [`C→D @${c.budget}`, `@${c.budget}`])],
+        ids.map((id) => {
+          const first = verdict.perBudget[0].tasks.find((t) => t.id === id) as PairTask;
+          return [
+            `${id}${first.unsupported ? ' (unsupported)' : ''}`,
+            first.category,
+            ...verdict.perBudget.flatMap((c) => {
+              const t = c.tasks.find((x) => x.id === id);
+              return t ? [`${rankCell(t.baseRank)} → ${rankCell(t.otherRank)}`, t.outcome] : ['', ''];
+            })
+          ];
+        })
+      ),
+      ''
+    );
+
+    out.push(`Per category group (budget ${gateBudget}; code-heavy = ${CODE_HEAVY_GROUP}), then per category:`, '');
+    const rows: (string | number)[][] = [];
+    const add = (label: string, subset: readonly TaskScore[]) => {
+      const c = comparePair(subset, gateBudget);
+      rows.push([
+        label,
+        c.tasks.length,
+        c.wins,
+        c.losses,
+        c.ties,
+        c.wins - c.losses,
+        c.tasks.length ? fmt(c.mrrBase, 3) : '–',
+        c.tasks.length ? fmt(c.mrrOther, 3) : '–',
+        c.tasks.length ? signed(c.mrrOther - c.mrrBase, 3) : '–',
+        c.lost.join(', ') || '0',
+        c.tasks.filter((t) => t.outcome === 'win').map((t) => t.id).join(', ') || '–',
+        c.tasks.filter((t) => t.outcome === 'loss').map((t) => t.id).join(', ') || '–'
+      ]);
+    };
+    for (const name of GROUP_ORDER) add(`**${name}**${name === CODE_HEAVY_GROUP ? ' (code-heavy)' : ''}`, group.filter((g) => groupOf(g.task.category) === name));
+    for (const category of [...new Set(group.map((g) => g.task.category))].sort((a, b) => GROUP_ORDER.indexOf(groupOf(a) as never) - GROUP_ORDER.indexOf(groupOf(b) as never) || a.localeCompare(b))) {
+      add(`${groupOf(category)} / ${category}`, group.filter((g) => g.task.category === category));
+    }
+    out.push(table(['Group / category', 'Scorable', 'D wins', 'D losses', 'Ties', 'Net', 'MRR C', 'MRR D', 'Δ MRR', 'Lost', 'Win tasks', 'Loss tasks'], rows), '');
+    out.push(rerankOutcomes(group, budgets), '');
+  }
+  return out.join('\n');
+}
+
+/** Supplementary set: facet coverage of D against C per budget and task (no answer patterns there). */
+function renderNeuralSupplementary(args: RenderArgs): string {
+  const { budgets } = args;
+  const scores = args.scores.filter((g) => !g.unsupported && g.status === 'ok' && g.task.facets?.length);
+  const splits = splitsOf(args.split);
+  const label = SET_LABEL.supplementary;
+  const out: string[] = [
+    `## ${label}: variant D vs C (facet coverage)`,
+    '',
+    'Tasks with facets, unsupported and engine failures excluded. More/fewer: tasks where D covers more/fewer facets than C. Coverage: mean facets covered ÷ facets. Not gating.',
+    ''
+  ];
+  const cover = (g: TaskScore, budget: number, v: Variant) => g.variants?.get(budget)?.get(v)?.rubric;
+  for (const s of splits) {
+    const group = scores.filter((g) => g.task.split === s);
+    if (group.length === 0) continue;
+    out.push(`### ${label}: ${s}`, '');
+    out.push(
+      table(
+        ['Budget', 'Tasks', 'Coverage C', 'Coverage D', 'Facets covered C', 'Facets covered D', 'D more', 'D fewer', 'Same'],
+        budgets.map((budget) => {
+          const pairs = group.map((g) => ({ c: cover(g, budget, 'C'), d: cover(g, budget, NEURAL_VARIANT) })).filter((p) => p.c && p.d) as { c: RubricMetrics; d: RubricMetrics }[];
+          return [
+            budget,
+            pairs.length,
+            fmt(mean(pairs.map((p) => p.c.facetCoverage))),
+            fmt(mean(pairs.map((p) => p.d.facetCoverage))),
+            pairs.reduce((sum, p) => sum + p.c.facetsCovered, 0),
+            pairs.reduce((sum, p) => sum + p.d.facetsCovered, 0),
+            pairs.filter((p) => p.d.facetsCovered > p.c.facetsCovered).length,
+            pairs.filter((p) => p.d.facetsCovered < p.c.facetsCovered).length,
+            pairs.filter((p) => p.d.facetsCovered === p.c.facetsCovered).length
+          ];
+        })
+      ),
+      ''
+    );
+    out.push(
+      table(
+        ['Task', 'Category', ...budgets.map((b) => `C → D @${b}`)],
+        group.map((g) => [
+          g.task.id,
+          g.task.category,
+          ...budgets.map((budget) => {
+            const c = cover(g, budget, 'C');
+            const d = cover(g, budget, NEURAL_VARIANT);
+            return c && d ? `${c.facetsCovered} → ${d.facetsCovered} of ${c.facets}` : '';
+          })
+        ])
+      ),
+      ''
+    );
+    out.push(rerankOutcomes(group, budgets), '');
+  }
   return out.join('\n');
 }
 
@@ -958,11 +1348,11 @@ function renderExtras(args: RenderArgs & { label: string }): string {
     out.push(`## ${label}: navigational tasks`, '', 'Success: the expected source is among the listed sources.', '');
     out.push(
       table(
-        ['Split', 'Budget', ...VARIANTS],
+        ['Split', 'Budget', ...args.variants],
         splits.flatMap((s) =>
           budgets.map((budget) => {
             const group = navigational.filter((g) => g.task.split === s);
-            return [s, budget, ...VARIANTS.map((variant) => pct(group.filter((g) => at(g, budget, variant)?.navigational === true).length, group.length))];
+            return [s, budget, ...args.variants.map((variant) => pct(group.filter((g) => at(g, budget, variant)?.navigational === true).length, group.length))];
           })
         )
       ),
@@ -986,7 +1376,7 @@ function renderExtras(args: RenderArgs & { label: string }): string {
         out.push(
           table(
             ['Variant', 'Tasks', 'Facet coverage', 'Sides present', 'Domains', 'Types', 'Freshness', 'Primary share', 'Tokens / facet', 'None covered'],
-            VARIANTS.map((variant) => {
+            args.variants.map((variant) => {
               const rubrics = group.map((g) => at(g, budget, variant)?.rubric).filter((r): r is RubricMetrics => !!r);
               const sides = rubrics.map((r) => r.sidesPresent).filter((v): v is number => typeof v === 'number');
               const fresh = rubrics.map((r) => r.freshness).filter((v): v is number => typeof v === 'number');
@@ -1021,12 +1411,12 @@ function renderExtras(args: RenderArgs & { label: string }): string {
   const violations: (string | number)[][] = [];
   out.push(
     table(
-      ['Split', 'Budget', ...VARIANTS],
+      ['Split', 'Budget', ...args.variants],
       splits.flatMap((s) =>
         budgets.map((budget) => [
           s,
           budget,
-          ...VARIANTS.map((variant) => {
+          ...args.variants.map((variant) => {
             if (variant === 'A') return 'n/a';
             let checked = 0;
             let verbatim = 0;
@@ -1050,7 +1440,7 @@ function renderExtras(args: RenderArgs & { label: string }): string {
   let results = 0;
   for (const g of scored) {
     for (const budget of budgets) {
-      for (const variant of VARIANTS) {
+      for (const variant of args.variants) {
         const check = at(g, budget, variant)?.budgetCheck;
         if (!check) continue;
         results += 1;
@@ -1065,11 +1455,15 @@ function renderExtras(args: RenderArgs & { label: string }): string {
 
 // ── Command line ──────────────────────────────────────────────────────────────────────────────
 
-const HELP = `Usage: npm run eval:score -- [--snapshot NAME] [--budgets 800,2500,6000] [--split dev|heldout|all] [--set core|supplementary|all] [--allow-draft]
+const HELP = `Usage: npm run eval:score -- [--snapshot NAME] [--snapshots-dir DIR] [--budgets 800,2500,6000] [--split dev|heldout|all] [--set core|supplementary|all] [--no-neural] [--model-dir DIR] [--allow-draft]
 
-Replays variants A, B, C, C0 (C without the navigation penalty) and E offline on a snapshot and
-writes eval/reports/<snapshot>[-<set>][-<split>].md. Makes no network request.
+Replays variants A, B, C, C0 (C without the navigation penalty), E and D (C plus the neural reranker)
+offline on a snapshot and writes eval/reports/<snapshot>[-<set>][-<split>].md. Makes no network request.
 --snapshot is a directory under eval/snapshots (default: the latest dated one; e.g. 2026-12-20-hybrid-s).
+--snapshots-dir reads snapshots from another directory (read only) instead of eval/snapshots.
+D loads the provisioned model from --model-dir (default models/reranker; npm run search:provision-model).
+When the model or the optional packages are missing, D is left out and the report says why.
+--no-neural leaves D out.
 --set (default all) chooses the task files; core and supplementary are reported separately, never pooled.
 Refuses to score while any selected task label is not frozen, unless --allow-draft is given.`;
 
@@ -1085,6 +1479,32 @@ export function reportName(snapshot: string, set: TaskSetOption, split: SplitOpt
   return `${snapshot}${set === 'all' ? '' : `-${set}`}${split === 'all' ? '' : `-${split}`}.md`;
 }
 
+const DEFAULT_MODEL_DIR = path.resolve(path.dirname(TASKS_FILE), '..', 'models', 'reranker');
+
+/**
+ * D's reranker: the production neural reranker (no fallback wrapper, so a load failure is seen here
+ * and D is left out instead of silently scoring lexical order). Loaded once with a probe pair.
+ */
+async function loadNeuralVariant(modelDir: string): Promise<{ reranker?: Reranker; note: string }> {
+  const reranker = createNeuralReranker({ modelDir, logger: createLogger('error') });
+  const chunk: Chunk = { sourceIndex: 0, index: 0, headingPath: [], text: 'probe', kind: 'prose' };
+  try {
+    const outcome = await reranker.rerank('probe', [{ chunk, score: 1 }], { signal: new AbortController().signal, deadlineMs: 120_000 });
+    if (outcome.ranking !== 'neural') return { note: `D not scored: the neural reranker did not rank (${outcome.fallback ?? 'unknown'}).` };
+  } catch (error) {
+    const reason = error instanceof RerankerFallbackError ? error.reason : (error as Error).message;
+    return { note: `D not scored: the neural reranker is not available (${reason}).` };
+  }
+  let model = 'unknown model';
+  try {
+    const manifest = JSON.parse(readFileSync(DEFAULT_MANIFEST_PATH, 'utf8')) as { repo: string; revision: string; model: string };
+    model = `${manifest.repo} @ ${manifest.revision.slice(0, 12)}, ${manifest.model}`;
+  } catch {
+    // The reranker verified the manifest already; this is only the report line.
+  }
+  return { reranker, note: `D: neural reranker ${model}, intra-op threads 2, every shortlist pair scored (60 s stage deadline, no production 1.5 s cut).` };
+}
+
 function latestSnapshot(dir: string): string | undefined {
   if (!existsSync(dir)) return undefined;
   return readdirSync(dir).filter((name) => /^\d{4}-\d{2}-\d{2}$/.test(name)).sort().at(-1);
@@ -1093,7 +1513,17 @@ function latestSnapshot(dir: string): string | undefined {
 async function main(): Promise<number> {
   let flags: Record<string, string | true>;
   try {
-    flags = parseFlags(process.argv.slice(2), { snapshot: 'value', budgets: 'value', split: 'value', set: 'value', 'allow-draft': 'boolean', help: 'boolean' });
+    flags = parseFlags(process.argv.slice(2), {
+      snapshot: 'value',
+      'snapshots-dir': 'value',
+      budgets: 'value',
+      split: 'value',
+      set: 'value',
+      'no-neural': 'boolean',
+      'model-dir': 'value',
+      'allow-draft': 'boolean',
+      help: 'boolean'
+    });
   } catch (error) {
     console.error((error as Error).message);
     return 2;
@@ -1120,8 +1550,9 @@ async function main(): Promise<number> {
     return 2;
   }
 
-  const date = typeof flags.snapshot === 'string' ? flags.snapshot : latestSnapshot(SNAPSHOTS_DIR);
-  if (!date || !existsSync(path.join(SNAPSHOTS_DIR, date, 'manifest.json'))) {
+  const snapshotsDir = typeof flags['snapshots-dir'] === 'string' ? path.resolve(flags['snapshots-dir']) : SNAPSHOTS_DIR;
+  const date = typeof flags.snapshot === 'string' ? flags.snapshot : latestSnapshot(snapshotsDir);
+  if (!date || !existsSync(path.join(snapshotsDir, date, 'manifest.json'))) {
     console.error('No snapshot found. Take one with: npm run eval:snapshot');
     return 2;
   }
@@ -1144,7 +1575,17 @@ async function main(): Promise<number> {
     tasksFileCommit = null;
   }
 
-  const { markdown } = await scoreSnapshot({ snapshotDir: path.join(SNAPSHOTS_DIR, date), tasks, budgets, split, tasksFileCommit });
+  const neural = flags['no-neural'] ? { note: 'D not scored (--no-neural).' } : await loadNeuralVariant(typeof flags['model-dir'] === 'string' ? flags['model-dir'] : DEFAULT_MODEL_DIR);
+  if (!neural.reranker) console.error(neural.note);
+  const { markdown } = await scoreSnapshot({
+    snapshotDir: path.join(snapshotsDir, date),
+    tasks,
+    budgets,
+    split,
+    tasksFileCommit,
+    ...(neural.reranker ? { neural: neural.reranker } : {}),
+    neuralNote: neural.note
+  });
   mkdirSync(REPORTS_DIR, { recursive: true });
   const file = path.join(REPORTS_DIR, reportName(date, set, split));
   writeFileSync(file, `${markdown}\n`);
