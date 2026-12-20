@@ -1,4 +1,5 @@
 import type { Chunk, ScoredChunk } from './chunker.js';
+import { DEFAULT_TUNING, tuning } from './tuning.js';
 
 /**
  * Lexical ranking (docs/web-search/05-retrieval-and-ranking.md#lexical-ranking): an
@@ -8,9 +9,9 @@ import type { Chunk, ScoredChunk } from './chunker.js';
 
 export const BM25_K1 = 1.2;
 export const BM25_B = 0.75;
-export const HEADING_WEIGHT = 2;
-export const TITLE_WEIGHT = 1;
-export const PHRASE_BONUS = 1.25;
+export const HEADING_WEIGHT = DEFAULT_TUNING.headingWeight;
+export const TITLE_WEIGHT = DEFAULT_TUNING.titleWeight;
+export const PHRASE_BONUS = DEFAULT_TUNING.phraseBonus;
 export const NAV_PENALTY = 0.5;
 /** Evaluation-gated (M4-T5): switch off here, or per call with `rankLexical(..., { navPenalty })`. */
 export const NAV_PENALTY_ENABLED = true;
@@ -269,6 +270,7 @@ export function rankLexical(
   // Counts for query terms only. Compounds are expanded once per call; heading and title counts
   // are cached by string.
   const compounds: CompoundCache = new Map();
+  const weights = tuning();
   const countTerms = (text: string, into: Float64Array): number =>
     forEachToken(text, compounds, (token) => {
       const index = termIndex.get(token);
@@ -299,7 +301,7 @@ export function rankLexical(
       const heading = fieldCounts(`h\u0000${doc.chunk.headingPath.join('\u0000')}`, doc.chunk.headingPath.join('\n'));
       const title = fieldCounts(`t\u0000${doc.title}`, doc.title);
       for (let t = 0; t < termCount; t += 1) {
-        counts[t] += HEADING_WEIGHT * heading[t] + TITLE_WEIGHT * title[t];
+        counts[t] += weights.headingWeight * heading[t] + weights.titleWeight * title[t];
         if (counts[t] > 0) df[t] += 1;
       }
     }
@@ -323,7 +325,7 @@ export function rankLexical(
 
     if (score > 0 && phrases.length > 0) {
       const text = phraseKey(doc.chunk.text);
-      for (const phrase of phrases) if (text.includes(phrase)) score *= PHRASE_BONUS;
+      for (const phrase of phrases) if (text.includes(phrase)) score *= weights.phraseBonus;
     }
 
     if (score > 0 && navPenalty && isNavigationLike(doc.chunk)) score *= NAV_PENALTY;

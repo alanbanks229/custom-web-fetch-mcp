@@ -28,6 +28,7 @@
     "eval:score": "tsx eval/score.ts",
     "eval:perf": "tsx eval/perf.ts",
     "eval:hybrid": "node --no-warnings --import tsx eval/hybrid.ts",
+    "eval:tune": "node --no-warnings --import tsx eval/tune.ts",
     "eval:typecheck": "tsc -p tsconfig.eval.json"
   },
   "dependencies": {

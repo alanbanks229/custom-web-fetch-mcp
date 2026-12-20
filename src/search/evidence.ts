@@ -1,6 +1,7 @@
 import { estimateTokens } from './budget.js';
 import type { Chunk, ScoredChunk } from './chunker.js';
 import { tokenize } from './lexical.js';
+import { DEFAULT_TUNING, tuning } from './tuning.js';
 
 /**
  * Evidence selection (docs/web-search/05-retrieval-and-ranking.md#evidence-selection): choose
@@ -11,9 +12,9 @@ import { tokenize } from './lexical.js';
 export const EVIDENCE_POOL_BALANCED = 16;
 export const EVIDENCE_POOL_DEEP = 24;
 /** Soft per-source decay: value × DECAY^(passages already selected from that source). */
-export const SOURCE_DECAY = 0.85;
+export const SOURCE_DECAY = DEFAULT_TUNING.sourceDecay;
 /** Weight of the redundancy penalty (max Jaccard against the selection). */
-export const REDUNDANCY_WEIGHT = 0.5;
+export const REDUNDANCY_WEIGHT = DEFAULT_TUNING.redundancyWeight;
 /** Token Jaccard at or above which a passage is a near-duplicate of a selected one. */
 export const DUPLICATE_THRESHOLD = 0.8;
 /** Selection stops once the selected passages are estimated at this multiple of the budget. */
@@ -105,10 +106,10 @@ export function selectEvidence(ranked: readonly ScoredChunk[], options: Evidence
     let bestValue = -Infinity;
     remaining.forEach((entry, i) => {
       const relevance = 1 - entry.rank / size;
-      const decay = SOURCE_DECAY ** (perSource.get(entry.chunk.sourceIndex) ?? 0);
+      const decay = tuning().sourceDecay ** (perSource.get(entry.chunk.sourceIndex) ?? 0);
       let redundancy = 0;
       for (const { entry: chosen } of picked) redundancy = Math.max(redundancy, jaccard(entry.tokens, chosen.tokens));
-      const value = relevance * decay - REDUNDANCY_WEIGHT * redundancy;
+      const value = relevance * decay - tuning().redundancyWeight * redundancy;
       if (value > bestValue) {
         bestValue = value;
         best = i; // strict ">" keeps the better rank on ties

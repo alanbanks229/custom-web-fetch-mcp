@@ -12,6 +12,7 @@ npm run eval:score -- --snapshot 2026-12-20         # default: latest snapshot, 
 npm run eval:score -- --set supplementary --split heldout
 npm run eval:score -- --no-neural                   # leave out variant D (no model needed)
 npm run eval:perf                                   # M5-T3 latency/memory/event-loop benchmark (pages fetched live)
+npm run eval:tune -- --snapshot 2026-12-19          # M6-T5 offline ablations of the ranking constants (core set; tuning, in-sample)
 npm run eval:hybrid -- --check                      # G4-H capped hybrid run: refusal checks and plan only
 npm run eval:typecheck                              # type-checks eval/ (it is outside the build)
 ```
@@ -56,6 +57,10 @@ The runtime packages are `optionalDependencies` (`onnxruntime-node`, `@huggingfa
 - **Rubric** (tasks with `facets`, both sets; `eval/rubric.ts`): facet coverage (facets whose pattern matches a presented passage ÷ facets; A: titles and snippets), sides present (0–2), distinct registrable domains (eTLD+1 by a small documented suffix table) and source types among evidence sources (a host under the task's `primaryDomains` is primary; news.ycombinator.com, reddit.com, stackoverflow.com, *.stackexchange.com and lobste.rs are community; dev.to and medium.com are blog; anything else is other), freshness (dated evidence sources inside `windowDays`), primary-source share, tokens per covered facet (none covered: not averaged, counted).
 - **Citation accuracy** (every variant but A): each evidence passage must occur verbatim, whitespace normalised, in the converted page it cites (provider excerpts: the excerpt text; snippets: the snippet). Violations are listed by task, budget, variant and evidence id; `blocks_in_order` means every block is on the page in order but not contiguously (e.g. two passages merged across a heading).
 - **Token budget**: every packed result's stated estimate and its re-measure must be within the budget.
+
+## Tuning (`eval:tune`, M6-T5)
+
+`npm run eval:tune -- [--snapshot NAME] [--out FILE]` replays the core set of one frozen snapshot (no network) with each ranking constant of risk R14 switched off or set to its listed alternatives (`src/search/tuning.ts`; the server never changes them), scores variant C per task at budgets 800 and 2,500, and applies the M6-T5 decision rule in whole tasks. It writes `eval/reports/<UTC date>-tuning.md`. Every task is in-sample for these decisions: the report is tuning, not validation. Alternatives whose page choices the snapshot did not record (more than 5 extra replay misses) are reported as inconclusive.
 
 ## Performance (`eval:perf`, M5-T3)
 

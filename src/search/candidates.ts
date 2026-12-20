@@ -3,6 +3,7 @@ import net from 'node:net';
 import { tokenize } from './lexical.js';
 import { CANDIDATE_POOL_MAX } from './limits.js';
 import type { SearchCandidate } from './types.js';
+import { DEFAULT_TUNING, tuning } from './tuning.js';
 
 /**
  * Candidate handling (docs/web-search/05-retrieval-and-ranking.md#candidates): URL policy,
@@ -26,7 +27,6 @@ export const MAX_CANDIDATES = CANDIDATE_POOL_MAX;
 const MAX_URL_LENGTH = 4096;
 const RRF_K = 60;
 const PRIMARY_WEIGHT = 1.0;
-const ALTERNATE_WEIGHT = 0.8;
 const MAX_EXCERPTS = 6;
 
 const INTERNAL_SUFFIXES = ['.local', '.internal', '.localhost', '.lan', '.home.arpa'];
@@ -130,7 +130,7 @@ export function rankCandidates(
   let merged = 0;
 
   responses.forEach((candidates, queryIndex) => {
-    const weight = queryIndex === 0 ? PRIMARY_WEIGHT : ALTERNATE_WEIGHT;
+    const weight = queryIndex === 0 ? PRIMARY_WEIGHT : tuning().alternateWeight;
     for (const candidate of candidates) {
       received += 1;
       let parsed: URL;
@@ -250,7 +250,7 @@ export function termCoverage(terms: readonly string[], text: string): number {
 }
 
 /** Relevance prior for page selection (05 — Page selection). Switched off for evaluation in M6-T5. */
-export const OVERLAP_FACTOR_ENABLED = true;
+export const OVERLAP_FACTOR_ENABLED = DEFAULT_TUNING.overlap;
 
 /** 0.75 + 0.5 × (share of distinct query terms found in the tokens of title + snippet): 0.75..1.25. */
 export function overlapFactor(terms: readonly string[], candidate: Pick<SearchCandidate, 'title' | 'snippet'>): number {
@@ -301,11 +301,11 @@ export interface Selector {
   readonly eligible: number;
 }
 
-const HOST_FACTORS = [1.0, 0.6, 0.3];
 
 export function createSelector(ranked: readonly RankedCandidate[], options: SelectorOptions): Selector {
   const terms = options.queryTerms ?? [];
-  const useOverlap = options.overlap ?? OVERLAP_FACTOR_ENABLED;
+  const useOverlap = options.overlap ?? tuning().overlap;
+  const hostFactors = tuning().hostFactors;
   const excerptOnly: RankedCandidate[] = [];
   const cachedFailures: { candidate: RankedCandidate; failure: string }[] = [];
   const pool: { candidate: RankedCandidate; prior: number }[] = [];
@@ -345,7 +345,7 @@ export function createSelector(ranked: readonly RankedCandidate[], options: Sele
       let bestScore = -Infinity;
       pool.forEach((entry, index) => {
         const count = perHost.get(entry.candidate.host) ?? 0;
-        const hostFactor = options.diversity ? HOST_FACTORS[Math.min(count, HOST_FACTORS.length - 1)] : 1;
+        const hostFactor = options.diversity ? hostFactors[Math.min(count, hostFactors.length - 1)] : 1;
         const score = entry.prior * hostFactor;
         if (score > bestScore) {
           bestScore = score;
